@@ -1,4 +1,4 @@
-# Active continuation — shared adapter domain and admission fences (hosted validation pending)
+# Active continuation — shared adapter domain and admission fences (hosted validation PASSED)
 
 Continues verified remote HEAD458ce6fcc552086f9bebd0bfbfd2e58142448201 without replacing newer work.
 The patch now gives both Session phase transitions, translation and generated-queue
@@ -18,12 +18,25 @@ Existing policy/bootstrap entry tests now establish real protocol767 configurati
 instead of using unadapted memory connections. Driver minima require all17 owner /
 22 protocol-framing regressions (previous minima did not require all new a1 tests).
 Local patch/reverse/restoration+endpoint9/table1 and Python driver35/metadata28 pass.
-Full actual-client typecheck and these new socket/owner tests are PENDING until this
-new source's own standard hosted workflow finishes; do NOT infer they ran locally.
 
-Early inspection is no longer approval-blocked: prior a1fdf5c full run46163205119
-was observed IN_PROGRESS in its full engine step, not successful. Its metadata runs
-46163205043/46163209959 succeeded. Retain its exact-SHA artifact on completion.
+The new source's own standard hosted run is now COMPLETE and PASSED:
+https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46201054442
+at exact source 1b4f96183f2e2150d06af7e1811359039a2a0fa5. Artifact ZIP SHA-256
+verified against GitHub's recorded digest:
+6f0e2920f47524be097d48f7de0fd591d3d7c25b546edac870adfd3741759e4c. Retained
+integration/hosted-46201054442-{companion-isolated,core,full-check,full-driver,
+patch,scope}.txt. Counted engine results: 16 companion / 10 early configuration /
+17 ordered-owner / 23 protocol-framing / 81 network-filter passed (3 ignored);
+core debug+release, strict Clippy/fmt/warning-denied docs, 35 driver tests and
+isolated companion passed. Companion-preflight job succeeded.
+
+The first hosted attempt at 01c77f2 (run 46164068763) failed only
+`ordered_owner_tests` (16 passed; 1 failed) because the policy peer sent pinned
+(26.3) clientbound bytes over a connection adapted to protocol767; above id 9 the
+numberings diverge (26.3 inserts post_effects), so the Transfer case mis-decoded
+to update_enabled_features and surfaced disconnect.genericReason. The peer now
+renumbers via ServerVersion::clientbound_id_down; ids below 10 are unchanged, so
+only the Transfer case changed and no engine runtime behavior was modified.
 
 This is substantive central serialization work, NOT full owner completion. Dispatch,
 all generic prepared jobs/adapter-generated queues across epochs, negotiated split
