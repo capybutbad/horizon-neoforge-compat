@@ -1539,7 +1539,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,773 @@
+@@ -0,0 +1,791 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -1630,6 +1630,23 @@ new file mode 100644
 +    (client, peer)
 +}
 +
++/// The bytes a 1.21.1 server sends for a clientbound packet: the pinned body
++/// renumbered to protocol 767. `ordered_configured_pair` adapts the client to
++/// that server, so the peer must number its packets as the server does; from
++/// id 10 on the pinned and 767 numbers diverge (26.3 inserts post_effects).
++fn wire_as_v1_21_1(packet: &cfg::Clientbound) -> Vec<u8> {
++    let body = packet.encode();
++    let mut reader = horizon_protocol::buf::Reader::new(&body);
++    let id = reader.varint().expect("pinned packet id");
++    let mapped = horizon_protocol::adapter::ServerVersion::V1_21_1
++        .clientbound_id_down(horizon_protocol::State::Configuration, id)
++        .expect("1.21.1 carries this configuration packet");
++    let mut writer = horizon_protocol::buf::Writer::new();
++    writer.varint(mapped);
++    writer.bytes(reader.rest());
++    writer.data
++}
++
 +#[test]
 +fn owner_drives_real_configure_with_batch_reply_refusal_and_reset() {
 +    use horizon_world::native_load_context::DataLoadOrigin;
@@ -1676,17 +1693,18 @@ new file mode 100644
 +    brand.string("horizon");
 +    for (channel, data) in [("minecraft:brand", brand.data), ("c:version", vec![1, 1])] {
 +        server
-+            .send(
-+                &cfg::Clientbound::CustomPayload(cfg::CustomPayload {
++            .send(&wire_as_v1_21_1(&cfg::Clientbound::CustomPayload(
++                cfg::CustomPayload {
 +                    channel: channel.into(),
 +                    data,
-+                })
-+                .encode(),
-+            )
++                },
++            )))
 +            .unwrap();
 +    }
 +    server
-+        .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
++        .send(&wire_as_v1_21_1(&cfg::Clientbound::FinishConfiguration(
++            Empty,
++        )))
 +        .unwrap();
 +    // A later packet the refusing engine must never read.
 +    server.send(&[0]).unwrap();
@@ -2182,7 +2200,7 @@ new file mode 100644
 +        .set_read_timeout(Some(Duration::from_secs(2)))
 +        .unwrap();
 +    for packet in packets {
-+        peer.send(&packet.encode()).unwrap();
++        peer.send(&wire_as_v1_21_1(&packet)).unwrap();
 +    }
 +    let (send, events) = event_channel();
 +    let error = configure_with_profile(
