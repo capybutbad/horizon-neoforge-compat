@@ -1,11 +1,11 @@
-# Owner increment — awaited asynchronous host completion (local validation PASSED; hosted validation PENDING; no points)
+# Owner increment — awaited asynchronous host completion (hosted validation PASSED; no points)
 
 Configuration bridges can now hand work to the host/main thread through an
 epoch-bound completion ticket. The real owner loop awaits completed work
 without further server traffic and emits it fenced, charged and in order.
 Immediate replies never overtake it, finish refuses while it is pending, and
 it goes stale when the epoch ends. 33 ordered-owner tests. See NEXT_AGENT.md.
- NOT full owner completion. **32/100; CANNOT JOIN.** All
+Hosted run 46311667867 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46311667867) PASSED at exact source e1a768b925ef84d1fb87b133aa32aecd5377638b (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 1cf9f9115f650447c1695068d620f142e872cf2ee0bf90ff2a0a94aa02f7ffb2. Retained integration/hosted-46311667867-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 16 companion / 10 early configuration / 33 ordered-owner (all five host-completion tests ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); isolated companion 18; 8 patch structure tests and full-driver passed. Progress metadata runs 46311667927 (push) and 46311672745 (PR) also passed. NOT full owner completion. **32/100; CANNOT JOIN.** All
 finish gates and default opt-outs remain.
 
 --- Prior checkpoint follows ---
