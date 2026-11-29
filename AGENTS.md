@@ -1,4 +1,4 @@
-# Owner increment — negotiated configuration split authority (local validation PASSED; hosted validation PENDING; no points)
+# Owner increment — negotiated configuration split authority (hosted validation PASSED; no points)
 
 Continues code e1a768b925ef84d1fb87b133aa32aecd5377638b (hosted run
 46311667867 PASSED) and evidence HEAD e90802b. It implements the inbound
@@ -60,7 +60,7 @@ after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
 schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
-
+Hosted run 46314215754 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46314215754) PASSED at exact source 4ef7c006cf281ec31b49091c9297a8812e4eba55 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 4df98ea69a6ef6a576bd8a4c4469e4e9f94e58269cc03ac461852c9820f33240. Retained integration/hosted-46314215754-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 17 companion / 10 early configuration / 37 ordered-owner (all four split-authority tests ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); isolated companion 19; 9 patch structure tests and full-driver passed. Progress metadata runs 46314215815 (push) and 46314220292 (PR) also passed.
 --- Prior checkpoint follows ---
 
 # Owner increment — awaited asynchronous host completion (hosted validation PASSED; no points)
