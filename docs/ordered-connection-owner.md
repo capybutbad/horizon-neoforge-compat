@@ -1,4 +1,4 @@
-# Owner increment — owner epoch bound to the adapter incarnation (hosted validation PENDING)
+# Owner increment — owner epoch bound to the adapter incarnation (hosted validation PASSED; no points)
 
 Continues verified remote HEAD b809a6e1c732fbf26868c05de1c0775fa598a2c5 without
 replacing newer work. Before this change the runtime owner's Loader epoch
@@ -39,8 +39,18 @@ showing the bind happens before Loader work and that admission uses the epoch fe
 Local worker validation (exact patch, pinned Horizon ae632edf, Rust 1.97.0, full
 `.github/workflows/horizon-full.yml` mirror): core, patch, fetch and full steps
 all passed. 16 companion / 10 early configuration / 20 ordered-owner / 23
-protocol-framing / 81 network-filter passed (3 ignored). Hosted validation of
-this exact source is PENDING; do not infer it from this local run.
+protocol-framing / 81 network-filter passed (3 ignored). Hosted run 46281860634
+("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46281860634)
+PASSED at exact source 6990fa3f3311d60e579863981c17a6b95c75373b (Horizon pin
+ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded
+artifact ZIP SHA-256 equals GitHub's recorded digest
+19026baf83e6c72a935056fd49be2e6e9a2c8f621104ac3063e4c61f97d69157. Retained
+integration/hosted-46281860634-{companion-isolated,core,full-check,full-driver,
+patch,scope}.txt: 16 companion / 10 early configuration / 20 ordered-owner / 23
+protocol-framing / 81 network-filter passed (3 ignored); 182 core tests EACH
+debug AND release; 35 driver tests; isolated companion 18; patch structure
+tests (5, including the owner-epoch ordering test) and full-driver passed.
+Progress metadata run 46281860707 also passed.
 
 This is NOT full owner completion and earns no points. Still missing: negotiated
 split grants and routing, connection-wide login/play resource policy, awaited

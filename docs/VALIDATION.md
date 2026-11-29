@@ -1,10 +1,11 @@
-# Owner increment — owner epoch bound to the adapter incarnation (hosted validation PENDING)
+# Owner increment — owner epoch bound to the adapter incarnation (hosted validation PASSED; no points)
 
 The runtime owner's Loader epoch is now bound to the exact physical adapter and
 phase incarnation it began in. Loader work and reply/keepalive admission refuse
 once that incarnation ends, including after a real re-entry. See NEXT_AGENT.md
 for details and local evidence (20 ordered-owner tests pass in the full
-worker mirror). Hosted validation of this source is pending. NOT full owner
+worker mirror). Hosted run 46281860634 PASSED at exact source 6990fa3 (artifact digest verified;
+20 ordered-owner tests; transcripts in integration/hosted-46281860634-*.txt). NOT full owner
 completion. **32/100; CANNOT JOIN.** All finish gates and default opt-outs
 remain.
 
