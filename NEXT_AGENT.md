@@ -1,3 +1,35 @@
+# Diagnostics increment — bounded Component semantics (local checks pass; hosted validation PENDING)
+
+Continues verified remote HEAD 700a092c96ee9ff293833f7c2d21562263ad9b54 without
+replacing newer work. Adds a bounded, non-rendering Component decoder for the
+already-bounded setup-failure NBT plus an explicit phase/channel diagnostic
+context. Nothing is rendered: click/hover events, unknown keys, selectors and
+NBT paths stay opaque bounded data and are never executed, resolved or
+interpolated.
+
+- src/component.rs: strict local subset of the MC1.21.1 legacy Component
+  grammar. Root is a bare string, a nonempty list (siblings) or a content
+  compound with exactly one of text/translate/score/selector/keybind/nbt;
+  translate keeps key/fallback/with; nbt requires exactly one of
+  block/entity/storage; recognized style fields are typed, everything else is
+  preserved opaquely. Local depth 64 / node 8192 bounds.
+- setup_failure.rs: SetupFailure also carries a BTreeMap<Id, Component> for
+  reasons that additionally decode as Components, alongside the retained raw
+  NBT; a data-valid but non-Component reason never fails the whole decode.
+  Adds DiagnosticContext { phase: Configuration, channel }.
+- loader.rs: attaches the EXACT channel a failure arrived on.
+- tests/component.rs: ten component/diagnostic regressions; existing
+  setup_failure/loader suites retained.
+
+Local: fmt, strict Clippy, warning-denied docs clean; core tests pass debug AND
+release; six fixtures, the metadata report and 28 progress tests pass. This adds
+NO rubric points: the tracker stays 30/100 and diagnostics remains in_progress
+until this exact source (`f2f26a7df18d206847dddcd1e8ce0cf17fb0b36b`) has its OWN
+successful hosted run. Do not substitute run46201054442 or any older evidence.
+Both finish refusals and default split/flag opt-outs remain. **CANNOT JOIN.**
+
+--- Prior checkpoint follows ---
+
 # Active continuation — shared adapter domain and admission fences (hosted validation PASSED)
 
 Continues verified remote HEAD458ce6fcc552086f9bebd0bfbfd2e58142448201 without replacing newer work.

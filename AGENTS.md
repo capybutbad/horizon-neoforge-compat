@@ -1,3 +1,27 @@
+# Diagnostics increment — bounded Component semantics (local checks pass; hosted validation PENDING)
+
+Continues verified remote HEAD 700a092c96ee9ff293833f7c2d21562263ad9b54 without
+replacing newer work. Adds a bounded, non-rendering Component decoder for the
+already-bounded setup-failure NBT plus an explicit phase/channel diagnostic
+context. Nothing is rendered: click/hover events, unknown keys, selectors and
+NBT paths stay opaque bounded data and are never executed, resolved or
+interpolated. Source `f2f26a7df18d206847dddcd1e8ce0cf17fb0b36b`.
+
+- src/component.rs: strict local subset of the MC1.21.1 legacy Component
+  grammar (bare string / sibling list / single-content compound; typed style;
+  opaque uncertified keys; depth 64 / node 8192 bounds).
+- setup_failure.rs + loader.rs: retain raw NBT AND add a bounded
+  BTreeMap<Id, Component> plus DiagnosticContext { phase, exact channel }.
+- tests/component.rs: ten component/diagnostic regressions.
+
+Local only: fmt/strict Clippy/warning-denied docs clean, core tests debug+release,
+six fixtures and 28 progress tests pass. **No rubric points; tracker stays
+30/100; diagnostics stays in_progress until this exact source's own hosted run
+passes.** Do not substitute run46201054442 or older evidence. Both finish
+refusals and default split/flag opt-outs remain. **CANNOT JOIN.**
+
+--- Prior checkpoint follows ---
+
 # Active continuation — shared adapter domain and admission fences (hosted validation PASSED)
 
 Continues verified remote HEAD458ce6fcc552086f9bebd0bfbfd2e58142448201 without replacing newer work.
