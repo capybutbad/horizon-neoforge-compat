@@ -40,6 +40,7 @@ Profile-RETAINING reconnect after transfer is deliberately refused rather than
 implemented. **32/100; CANNOT JOIN.** Both finish refusals and default
 split/flag opt-outs remain. No mod rewrites, live tests, merge, force-push,
 visibility or schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+Hosted full run 46288014584 on f269c9f FAILED (21/22 ordered-owner; artifact digest sha256:3a24a39268d4be134ebc36c821c4f1876335c635c29f21bdb052e7678c38b909, log in integration/hosted-46288014584-full-check.txt): play StartConfiguration queues ConfigurationAcknowledged asynchronously, so ordering the re-entered epoch could observe the writer still in play. Fix: before ordering a re-entered (non-initial) epoch, the engine now waits on a QueuedWriter FIFO barrier bounded by the epoch deadline. Local 1-CPU stress (integration/local-stress-play-reentry-barrier.txt): without the barrier 49/50 runs failed, with it 200/200 passed.
 
 --- Prior checkpoint follows ---
 

@@ -67,6 +67,7 @@ def main():
         print('PASS: clean application, reverse check, duplicate application refused')
         net = (root / NET).read_text()
         early = (root / EARLY).read_text()
+        writer_src = (root / 'crates/horizon-client/src/net/queued_writer.rs').read_text()
         class Structure(unittest.TestCase):
             # These are deliberately external patch/ordering contract checks, not
             # substitutes for the included (full-dependency) engine runtime tests.
@@ -109,6 +110,12 @@ def main():
                 transfer = play.split('play::Clientbound::Transfer(p) => {', 1)[1]
                 self.assertLess(transfer.index('if early_profile.is_some()'), transfer.index('Event::Transfer {'))
                 self.assertIn('play/transfer: explicit NeoForge profile must be reselected', transfer)
+                # Re-entry must await the writer's FIFO barrier (the queued
+                # acknowledgement's adapter transition) before ordering.
+                cfg_body = net[net.index('fn configure_with_profile('):]
+                self.assertLess(cfg_body.index('writer.barrier()?.wait(timeout)'), cfg_body.index('.order_configuration()'))
+                self.assertIn('if let (false, Some(writer), Some(budget))', cfg_body)
+                self.assertIn('WriteJob::Barrier(complete) => {', writer_src)
             def test_opt_in_and_offer_suppression(self):
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('early_profile: Option<early_configuration::Profile>', net)

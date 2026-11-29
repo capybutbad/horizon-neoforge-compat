@@ -385,7 +385,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn configure(
      reader: &mut ConnReader,
      writer: &Arc<Mutex<Option<QueuedWriter>>>,
-@@ -1750,18 +1973,117 @@
+@@ -1750,18 +1973,129 @@
      // The connection's first configuration, not a reconfiguration from play.
      initial: bool,
  ) -> Result<Dynamic, Reason> {
@@ -439,6 +439,18 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
      let mut registries = Dynamic::default();
      let mut content_verified = false;
      payloads.begin_configuration();
++    if let (false, Some(writer), Some(budget)) =
++        (initial, early_transport.writer.as_ref(), budget.as_ref())
++    {
++        // Re-entry from play queued its ConfigurationAcknowledged on the async
++        // writer; the adapter's writing phase turns only when the worker
++        // translates it. Wait (bounded by this epoch's absolute deadline) for
++        // that FIFO barrier so ordering never races the writer thread.
++        budget
++            .remaining()
++            .and_then(|timeout| writer.barrier()?.wait(timeout))
++            .map_err(|error| Reason::plain(connection_lost(error, lang)))?;
++    }
 +    if early_profile.is_some() {
 +        reader
 +            .order_configuration()
@@ -507,7 +519,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              None => Err(Reason::plain("Disconnected")),
          }
      };
-@@ -1793,19 +2115,113 @@
+@@ -1793,19 +2127,113 @@
      };
      // With only engine declarations the client waits for the server's query, so a vanilla
      // server is sent nothing new.
@@ -628,7 +640,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                  server_build = crate::build_mismatch::decode(&p.data);
              }
-@@ -1945,6 +2361,14 @@
+@@ -1945,6 +2373,14 @@
                  let _ = send.send(Event::ServerLinks(p.links));
              }
              cfg::Clientbound::Transfer(p) => {
@@ -643,7 +655,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  let _ = send.send(Event::Transfer {
                      host: p.host,
                      port: p.port,
-@@ -1953,6 +2377,17 @@
+@@ -1953,6 +2389,17 @@
              }
              cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
              cfg::Clientbound::FinishConfiguration(_) => {
@@ -661,7 +673,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
-@@ -1996,6 +2431,11 @@
+@@ -1996,6 +2443,11 @@
                      .map_err(Reason::plain)?;
                  return Ok(registries);
              }
@@ -3014,7 +3026,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 
  const CAPACITY: usize = 16 * 1024 * 1024;
  // Covers the pending transaction journal record as well as the queue's own node.
-@@ -22,6 +79,14 @@
+@@ -22,7 +79,18 @@
  enum WriteJob {
      Packet(Vec<u8>),
      Contents(Vec<u8>),
@@ -3027,9 +3039,13 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +        complete: SyncSender<Completion>,
 +    },
      Disconnect(Vec<u8>),
++    /// FIFO barrier: completes once every earlier job, including a queued
++    /// phase acknowledgement and its adapter transition, has been written.
++    Barrier(SyncSender<Completion>),
  }
 
-@@ -33,8 +98,10 @@
+ #[derive(Clone)]
+@@ -33,8 +101,10 @@
      // ConnWriter::send_contents returns after write_all; it does not flush.
      probe: Arc<[std::sync::atomic::AtomicUsize; 4]>,
      sender: Mutex<Option<Sender<WriteJob>>>,
@@ -3040,7 +3056,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
      closer: Arc<Closer>,
      alive: Arc<AtomicBool>,
      retired: AtomicBool,
-@@ -155,6 +222,7 @@
+@@ -155,6 +225,7 @@
      }
      pub(crate) fn new(mut writer: ConnWriter) -> Result<Self> {
          let framing = writer.framing();
@@ -3048,7 +3064,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
          let closer = Arc::new(writer.closer()?);
          let alive = Arc::new(AtomicBool::new(true));
          let version = writer.server_version();
-@@ -171,6 +239,11 @@
+@@ -171,6 +242,11 @@
              .name("horizon-net-write".into())
              .spawn(move || {
                  while let Ok(job) = receiver.recv() {
@@ -3060,18 +3076,23 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
                      let disconnect = matches!(&job, WriteJob::Disconnect(_));
                      #[cfg(any(test, feature = "test-payload-probe"))]
                      {
-@@ -178,6 +251,7 @@
+@@ -178,6 +254,8 @@
                              WriteJob::Packet(b)
                              | WriteJob::Contents(b)
                              | WriteJob::Disconnect(b) => b.len(),
 +                            WriteJob::Batch { bodies, .. } => bodies.iter().map(Vec::len).sum(),
++                            WriteJob::Barrier(_) => 0,
                          };
                          writing[0].fetch_add(1, Ordering::Relaxed);
                          writing[2].store(bytes, Ordering::Relaxed);
-@@ -186,6 +260,19 @@
+@@ -186,6 +264,23 @@
                      let result = match job {
                          WriteJob::Packet(body) | WriteJob::Disconnect(body) => writer.send(&body),
                          WriteJob::Contents(contents) => writer.send_contents(&contents),
++                        WriteJob::Barrier(complete) => {
++                            let _ = complete.try_send(Ok(()));
++                            Ok(())
++                        }
 +                        WriteJob::Batch {
 +                            bodies,
 +                            fence,
@@ -3088,7 +3109,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
                      };
                      #[cfg(any(test, feature = "test-payload-probe"))]
                      {
-@@ -208,10 +295,12 @@
+@@ -208,10 +303,12 @@
              #[cfg(any(test, feature = "test-payload-probe"))]
              probe,
              sender: Mutex::new(Some(sender)),
@@ -3101,7 +3122,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
              closer,
              alive,
              version,
-@@ -222,6 +311,11 @@
+@@ -222,6 +319,11 @@
      /// Stop acceptance, cancel unpublished reservations and drain published writes.
      pub(crate) fn drain_and_take(&self) -> Result<ConnWriter> {
          let mut sender = self.sender.lock().unwrap();
@@ -3113,7 +3134,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
          self.retired.store(true, Ordering::Release);
          sender.take();
          drop(sender);
-@@ -282,6 +376,69 @@
+@@ -282,6 +384,100 @@
              Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
          }
      }
@@ -3180,16 +3201,48 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +            Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
 +        }
 +    }
++    /// Admit a FIFO barrier behind every already-queued job. Its receipt
++    /// completes only after the worker has written (and so adapter-translated)
++    /// all earlier jobs, e.g. a phase acknowledgement queued by
++    /// [`Self::transition_protocol`]. Same receipt contract as `send_batch`:
++    /// await it outside all locks; dropping or a failed wait is terminal.
++    pub(crate) fn barrier(&self) -> Result<WriteReceipt> {
++        if !self.alive.load(Ordering::Acquire) || self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("client writer disconnected"));
++        }
++        let (complete, completion) = mpsc::sync_channel(1);
++        let sender = self.sender.lock().unwrap();
++        let Some(sender) = sender.as_ref() else {
++            return Err(Error::new("writer retired"));
++        };
++        match sender.try_send(WriteJob::Barrier(complete), PUBLICATION_OVERHEAD) {
++            Ok(()) => {
++                self.receipts.fetch_add(1, Ordering::AcqRel);
++                Ok(WriteReceipt {
++                    completion,
++                    writer: self.clone(),
++                    completed: false,
++                })
++            }
++            Err(TrySendError::Full(_)) => {
++                self.alive.store(false, Ordering::Release);
++                self.closer.close();
++                Err(Error::new("client writer backpressure"))
++            }
++            Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
++        }
++    }
      pub(crate) fn disconnect(&self, body: Vec<u8>) {
          let mut sender = self.sender.lock().unwrap();
          self.terminal.store(true, Ordering::Release);
-@@ -340,6 +497,9 @@
+@@ -340,6 +536,10 @@
              WriteJob::Packet(bytes) | WriteJob::Contents(bytes) | WriteJob::Disconnect(bytes) => {
                  bytes.capacity()
              }
 +            WriteJob::Batch { bodies, .. } => {
 +                batch_charge(bodies).map_err(PrepareFailure::Encode)?
 +            }
++            WriteJob::Barrier(_) => 0,
          };
          let sender = self.sender.lock().unwrap();
          let permit = sender
