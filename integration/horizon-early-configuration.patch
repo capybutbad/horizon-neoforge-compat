@@ -153,7 +153,110 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
      )?;
      deliver(
          send,
-@@ -1639,6 +1699,117 @@
+@@ -1275,7 +1335,9 @@
+             name: profile.name,
+         },
+     )?;
+-    receive_play(
++    // The explicit profile stays with the connection into play: a later
++    // reconfiguration renegotiates under it, never the profile-less wrapper.
++    receive_play_with_profile(
+         &mut reader,
+         shared_writer,
+         configuring,
+@@ -1286,6 +1348,7 @@
+         resources,
+         recorder,
+         payloads,
++        early_profile,
+     )
+ }
+
+@@ -1351,6 +1414,8 @@
+         .map_err(bundle_refusal)
+ }
+
++/// The ordinary vanilla/Horizon play loop: no explicit NeoForge profile.
++#[cfg(test)]
+ fn receive_play(
+     reader: &mut ConnReader,
+     shared_writer: &Arc<Mutex<Option<QueuedWriter>>>,
+@@ -1362,6 +1427,38 @@
+     resources: &ItemData,
+     recorder: &RecorderSlot,
+     payloads: &Arc<crate::raw_payloads::Transport>,
++) -> Result<Reason, Reason> {
++    receive_play_with_profile(
++        reader,
++        shared_writer,
++        configuring,
++        lang,
++        send,
++        cookies,
++        far,
++        resources,
++        recorder,
++        payloads,
++        None,
++    )
++}
++
++/// The play loop of one connection. `early_profile` is the connection's explicit
++/// NeoForge profile, if any: a reconfiguration from play renegotiates under it
++/// with a fresh owner epoch and bridge (never the profile-less `configure`
++/// wrapper), and a play transfer that could only reconnect profile-less refuses.
++fn receive_play_with_profile(
++    reader: &mut ConnReader,
++    shared_writer: &Arc<Mutex<Option<QueuedWriter>>>,
++    configuring: &Arc<AtomicBool>,
++    lang: &Language,
++    send: &ingress::Producer<Event>,
++    cookies: &Cookies,
++    far: &crate::lod_net::Inbox,
++    resources: &ItemData,
++    recorder: &RecorderSlot,
++    payloads: &Arc<crate::raw_payloads::Transport>,
++    early_profile: Option<&early_configuration::Profile>,
+ ) -> Result<Reason, Reason> {
+     // PacketBundlePacker.decode / BundlerInfo.startPacketBundling: a delimiter
+     // opens a bundle, and the closing one hands every packet between them on
+@@ -1485,7 +1582,11 @@
+                 // too. The game still gets the notice, in order.
+                 send.send_over_budget(Event::Reconfiguring)
+                     .map_err(|refused| refusal(refused, lang))?;
+-                let registries = configure(
++                // An explicit NeoForge connection deliberately renegotiates: a
++                // fresh owner epoch bound to this new adapter incarnation and a
++                // fresh bridge from the same profile. Never the profile-less
++                // `configure` wrapper, which would downgrade it to vanilla.
++                let registries = configure_with_profile(
+                     reader,
+                     shared_writer,
+                     configuring,
+@@ -1495,6 +1596,7 @@
+                     resources,
+                     payloads,
+                     false,
++                    early_profile,
+                 )?;
+                 deliver(send, lang, Event::Reconfigured(Arc::new(registries)))?;
+             }
+@@ -1516,6 +1618,14 @@
+             // ClientCommonPacketListenerImpl.handleTransfer: the connection
+             // ends and the game connects to the other address.
+             play::Clientbound::Transfer(p) => {
++                if early_profile.is_some() {
++                    // Event::Transfer reconnects through the ordinary profile-less
++                    // entry. Refuse before publishing anything rather than hand the
++                    // game a target it would join as vanilla, as configuration does.
++                    return Err(Reason::plain(
++                        "play/transfer: explicit NeoForge profile must be reselected",
++                    ));
++                }
+                 // The transfer is the last event the game sees on this
+                 // connection. A closed bundle's events are still staged on
+                 // `batch` until its final packet is handled, so publish them
+@@ -1639,6 +1749,117 @@
  /// while a world's first view streams in no longer ends the connection (#18380).
  /// Events main already dropped under pressure keep `send`, so keepalives are still
  /// answered behind them.
@@ -271,7 +374,18 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn deliver(send: &ingress::Producer<Event>, lang: &Language, event: Event) -> Result<(), Reason> {
      send.send_waiting(event)
          .map_err(|refused| refusal(refused, lang))
-@@ -1750,18 +1921,117 @@
+@@ -1737,7 +1958,9 @@
+ }
+
+ /// The configuration phase: registries, tags and known packs until the
+-/// server finishes it (ClientConfigurationPacketListenerImpl).
++/// server finishes it (ClientConfigurationPacketListenerImpl). The profile-less
++/// form for the engine's own tests; production passes the connection's profile.
++#[cfg(test)]
+ fn configure(
+     reader: &mut ConnReader,
+     writer: &Arc<Mutex<Option<QueuedWriter>>>,
+@@ -1750,18 +1973,117 @@
      // The connection's first configuration, not a reconfiguration from play.
      initial: bool,
  ) -> Result<Dynamic, Reason> {
@@ -393,7 +507,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              None => Err(Reason::plain("Disconnected")),
          }
      };
-@@ -1793,19 +2063,113 @@
+@@ -1793,19 +2115,113 @@
      };
      // With only engine declarations the client waits for the server's query, so a vanilla
      // server is sent nothing new.
@@ -514,7 +628,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                  server_build = crate::build_mismatch::decode(&p.data);
              }
-@@ -1945,6 +2309,14 @@
+@@ -1945,6 +2361,14 @@
                  let _ = send.send(Event::ServerLinks(p.links));
              }
              cfg::Clientbound::Transfer(p) => {
@@ -529,7 +643,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  let _ = send.send(Event::Transfer {
                      host: p.host,
                      port: p.port,
-@@ -1953,6 +2325,17 @@
+@@ -1953,6 +2377,17 @@
              }
              cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
              cfg::Clientbound::FinishConfiguration(_) => {
@@ -547,7 +661,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
-@@ -1996,6 +2379,11 @@
+@@ -1996,6 +2431,11 @@
                      .map_err(Reason::plain)?;
                  return Ok(registries);
              }
@@ -1631,7 +1745,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,978 @@
+@@ -0,0 +1,1191 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -2609,6 +2723,219 @@ new file mode 100644
 +        peer.recv().is_err(),
 +        "refused batches must expose zero packets"
 +    );
++}
++
++/// The bytes a 1.21.1 server sends for a pinned PLAY clientbound packet.
++fn wire_play_as_v1_21_1(packet: &play::Clientbound) -> Vec<u8> {
++    let body = packet.encode();
++    let mut reader = horizon_protocol::buf::Reader::new(&body);
++    let id = reader.varint().expect("pinned packet id");
++    let mapped = horizon_protocol::adapter::ServerVersion::V1_21_1
++        .clientbound_id_down(horizon_protocol::State::Play, id)
++        .expect("1.21.1 carries this play packet");
++    let mut writer = horizon_protocol::buf::Writer::new();
++    writer.varint(mapped);
++    writer.bytes(reader.rest());
++    writer.data
++}
++
++/// A real 1.21.1-adapted connection driven through its configuration finish with
++/// wire traffic, so both adapter phases are Play: the state the actual play loop
++/// runs in. The caller's peer reads with a bounded timeout.
++fn ordered_play_pair() -> (ConnReader, Arc<Mutex<Option<QueuedWriter>>>, Connection) {
++    use horizon_protocol::{buf::Writer, ids};
++    let (client, mut peer) = ordered_configured_pair();
++    let (mut reader, mut writer) = client.split();
++    peer.send(&[3]).unwrap(); // 767 wire clientbound finish_configuration
++    recv_until(
++        &mut reader,
++        ids::configuration::clientbound::FINISH_CONFIGURATION,
++    );
++    let mut finish = Writer::new();
++    finish.varint(ids::configuration::serverbound::FINISH_CONFIGURATION);
++    writer.send(&finish.data).unwrap();
++    peer.recv().unwrap();
++    peer.reader
++        .set_read_timeout(Some(Duration::from_secs(2)))
++        .unwrap();
++    let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
++    (reader, writer, peer)
++}
++
++/// Run the actual play loop of an explicit (or absent) profile to its end.
++fn run_play(
++    reader: &mut ConnReader,
++    writer: &Arc<Mutex<Option<QueuedWriter>>>,
++    configuring: &Arc<AtomicBool>,
++    send: &ingress::Producer<Event>,
++    resources: &ItemData,
++    payloads: &Arc<crate::raw_payloads::Transport>,
++    profile: Option<&Profile>,
++) -> Result<Reason, Reason> {
++    receive_play_with_profile(
++        reader,
++        writer,
++        configuring,
++        &Language::new(),
++        send,
++        &Cookies::default(),
++        &crate::lod_net::Inbox::default(),
++        resources,
++        &Arc::new(Mutex::new(None)),
++        payloads,
++        profile,
++    )
++}
++
++/// Reconfiguration from play keeps the connection's explicit NeoForge profile:
++/// the actual play loop renegotiates under it with a FRESH owner epoch bound to
++/// the re-entered adapter incarnation and a fresh bridge, instead of falling
++/// through the profile-less `configure` wrapper to vanilla handling. The modded
++/// task reaches the new bridge, the finish latch still refuses, and the epoch
++/// resets exactly once with no Reconfigured event or finish acknowledgement.
++#[test]
++fn owner_play_reconfiguration_renegotiates_explicit_profile_with_fresh_epoch() {
++    use horizon_world::native_load_context::DataLoadOrigin;
++    let root = std::env::temp_dir().join(format!("horizon-owner-reconf-{}", next_serial()));
++    std::fs::create_dir_all(&root).unwrap();
++    std::fs::write(root.join("items.json"), "{}").unwrap();
++    let resources = crate::test_resources::item_data(&root, DataLoadOrigin::ClientPreload).unwrap();
++    let observed = Arc::new(Observed::default());
++    let profile = profile(&observed);
++    let payloads =
++        crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
++    let (mut reader, writer, mut peer) = ordered_play_pair();
++    peer.send(&wire_play_as_v1_21_1(
++        &play::Clientbound::StartConfiguration(Empty),
++    ))
++    .unwrap();
++    peer.send(&wire_as_v1_21_1(&cfg::Clientbound::CustomPayload(
++        cfg::CustomPayload {
++            channel: "c:version".into(),
++            data: vec![1, 1],
++        },
++    )))
++    .unwrap();
++    peer.send(&wire_as_v1_21_1(&cfg::Clientbound::FinishConfiguration(
++        Empty,
++    )))
++    .unwrap();
++    let configuring = Arc::new(AtomicBool::new(false));
++    let (send, events) = event_channel();
++    // No bridge exists in play: the profile only begins an epoch on re-entry.
++    assert_eq!(observed.starts.load(Ordering::Relaxed), 0);
++    let error = run_play(
++        &mut reader,
++        &writer,
++        &configuring,
++        &send,
++        &resources,
++        &payloads,
++        Some(&profile),
++    )
++    .err()
++    .expect("the finish latch still refuses the renegotiated epoch");
++    assert!(
++        error.text.contains("required_tasks_pending"),
++        "unexpected refusal: {}",
++        error.text
++    );
++    // One fresh epoch/bridge for the re-entry, reset exactly once on exit.
++    assert_eq!(observed.starts.load(Ordering::Relaxed), 1);
++    assert_eq!(observed.resets.load(Ordering::Relaxed), 1);
++    assert_eq!(
++        *observed.received.lock().unwrap(),
++        [("c:version".to_owned(), vec![1, 1])],
++        "the modded task reached the renegotiated bridge exactly once"
++    );
++    assert!(configuring.load(Ordering::Acquire));
++    // Acknowledgement, then the bridge's reply under the new epoch's fence.
++    peer.recv().unwrap();
++    let (id, bytes) = peer.recv().unwrap();
++    let cfg::Serverbound::CustomPayload(reply) = cfg::Serverbound::decode(id, &bytes).unwrap()
++    else {
++        panic!("expected the renegotiated loader reply");
++    };
++    assert_eq!(
++        (reply.channel.as_str(), reply.data.as_slice()),
++        ("c:version", &[1, 1][..])
++    );
++    assert!(peer.recv().is_err(), "no finish acknowledgement");
++    assert!(
++        peer.send(&[0]).is_err(),
++        "terminal transport, not a read timeout"
++    );
++    assert!(
++        payloads.epoch().is_none(),
++        "no fabricated Horizon acceptance"
++    );
++    let mut seen = Vec::new();
++    while let Ok(receipt) = events.try_recv_owned() {
++        let (event, _lease) = receipt.into_parts();
++        seen.push(matches!(event, Event::Reconfiguring));
++        assert!(
++            !matches!(event, Event::Reconfigured(_)),
++            "a refused renegotiation must not report reconfiguration"
++        );
++    }
++    assert_eq!(seen, [true], "only the Reconfiguring notice is published");
++    std::fs::remove_dir_all(root).unwrap();
++}
++
++/// A play transfer could only reconnect through the ordinary profile-less entry,
++/// so an explicit NeoForge connection refuses it before publishing any target.
++/// The same real adapted play route without a profile still hands it off.
++#[test]
++fn owner_play_transfer_requires_profile_reselection() {
++    use horizon_world::native_load_context::DataLoadOrigin;
++    let root = std::env::temp_dir().join(format!("horizon-owner-transfer-{}", next_serial()));
++    std::fs::create_dir_all(&root).unwrap();
++    std::fs::write(root.join("items.json"), "{}").unwrap();
++    let resources = crate::test_resources::item_data(&root, DataLoadOrigin::ClientPreload).unwrap();
++    let observed = Arc::new(Observed::default());
++    let profile = profile(&observed);
++    let payloads = crate::raw_payloads::Transport::empty();
++    for explicit in [true, false] {
++        let (mut reader, writer, mut peer) = ordered_play_pair();
++        peer.send(&wire_play_as_v1_21_1(&play::Clientbound::Transfer(
++            cfg::Transfer {
++                host: "example.invalid".into(),
++                port: 25566,
++            },
++        )))
++        .unwrap();
++        let (send, events) = event_channel();
++        let result = run_play(
++            &mut reader,
++            &writer,
++            &Arc::new(AtomicBool::new(false)),
++            &send,
++            &resources,
++            &payloads,
++            explicit.then_some(&profile),
++        );
++        let mut transfers = 0;
++        while let Ok(receipt) = events.try_recv_owned() {
++            let (event, _lease) = receipt.into_parts();
++            transfers += usize::from(matches!(event, Event::Transfer { .. }));
++        }
++        if explicit {
++            let error = result.err().expect("explicit profile refuses the transfer");
++            assert!(
++                error
++                    .text
++                    .contains("play/transfer: explicit NeoForge profile"),
++                "unexpected refusal: {}",
++                error.text
++            );
++            assert_eq!(transfers, 0, "no profile-less reconnect target published");
++        } else {
++            assert!(result.is_ok(), "ordinary route still hands off");
++            assert_eq!(transfers, 1);
++        }
++    }
++    assert_eq!(observed.starts.load(Ordering::Relaxed), 0);
++    std::fs::remove_dir_all(root).unwrap();
 +}
 diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-client/src/net/queued_writer.rs
 --- a/crates/horizon-client/src/net/queued_writer.rs

@@ -1,3 +1,14 @@
+# Owner increment — explicit profile survives play re-entry and transfer (hosted validation PENDING; no points)
+
+Explicit NeoForge connections now keep their profile in play: a play
+StartConfiguration renegotiates with the profile (fresh owner epoch), and a play
+Transfer is refused instead of silently reconnecting as vanilla. This is
+defensive while the finish refusal keeps play unreachable. 22 ordered-owner
+tests. See NEXT_AGENT.md.  NOT full owner completion.
+**32/100; CANNOT JOIN.** All finish gates and default opt-outs remain.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — owner epoch bound to the adapter incarnation (hosted validation PASSED; no points)
 
 The runtime owner's Loader epoch is now bound to the exact physical adapter and

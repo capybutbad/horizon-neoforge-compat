@@ -1,3 +1,48 @@
+# Owner increment — explicit profile survives play re-entry and transfer (hosted validation PENDING; no points)
+
+Continues verified remote HEAD d6afe4e87940013ba555f31d382f6e899692177c (owner
+epoch fence, hosted run 46281860634) without replacing newer work. It closes the
+"Lifecycle/profile" gap recorded in docs/ordered-connection-owner.md: once a
+connection was in play, the engine forgot the explicit NeoForge profile.
+
+- Play `StartConfiguration` called the profile-less `configure(..., None)`
+  wrapper and fell back to vanilla configuration behaviour. `run` now passes the
+  connection's `early_profile` into `receive_play_with_profile`, and re-entry
+  calls `configure_with_profile(..., early_profile)`. The re-entry therefore
+  starts ONE fresh owner epoch/bridge, bound to the new adapter incarnation, and
+  resets it exactly once on exit. Lifting the finish refusal is not part of this.
+- Play `Transfer` used to publish `Event::Transfer`, and that reconnects through
+  the ordinary profile-less entry. With an explicit profile it now fails with
+  `play/transfer: explicit NeoForge profile must be reselected` before any event
+  is published. This matches the configuration-phase transfer refusal. The
+  profile-less route still hands the transfer off unchanged.
+- `receive_play` survives only as a `#[cfg(test)]` wrapper (profile None) for
+  the engine's own tests. The profile-less `configure` wrapper is also
+  `#[cfg(test)]` now, since production has no caller left.
+
+Two new actual-runtime regressions in `ordered_owner_tests` drive the real
+adapted 1.21.1 play route (`Connection`, adapter, `QueuedWriter`):
+`owner_play_reconfiguration_renegotiates_explicit_profile_with_fresh_epoch`
+and `owner_play_transfer_requires_profile_reselection`, which also covers the
+no-profile control. Negative check on the worker: with the old behaviour
+temporarily restored (profile `None`, transfer guard disabled) the transfer test
+FAILED and the reconfiguration test hung until the 420 s timeout, so both tests
+discriminate. Driver minimum: ordered-owner 20 → 22. check.py gained the
+structure test `test_explicit_profile_survives_play_reconfiguration_and_transfer`
+(6 structure tests).
+
+This change is defensive. While the configuration finish refusal stays, no
+explicit-profile connection can actually reach play, so it is not a joining
+path and earns no points. Still missing for `owner`: negotiated split grants
+and routing, connection-wide login/play resource policy, awaited async
+host/main-thread completion, and generic prepared jobs beyond configuration.
+Profile-RETAINING reconnect after transfer is deliberately refused rather than
+implemented. **32/100; CANNOT JOIN.** Both finish refusals and default
+split/flag opt-outs remain. No mod rewrites, live tests, merge, force-push,
+visibility or schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — owner epoch bound to the adapter incarnation (hosted validation PASSED; no points)
 
 Continues verified remote HEAD b809a6e1c732fbf26868c05de1c0775fa598a2c5 without

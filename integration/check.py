@@ -94,6 +94,21 @@ def main():
                 self.assertIn('Some(fence) => writer.send_epoch_batch(bodies, fence)', net)
                 self.assertEqual(body.count('.admission_fence()'), 3)
                 self.assertIn('owner_fence.as_ref()', body)
+            def test_explicit_profile_survives_play_reconfiguration_and_transfer(self):
+                # Production play keeps the connection's explicit profile; the
+                # profile-less play wrapper exists only for the engine's own tests.
+                run_body = net[net.index('let registries = configure_with_profile('):net.index('/// One still-open bundle packet')]
+                self.assertIn('receive_play_with_profile(', run_body)
+                self.assertIn('early_profile,\n    )\n}', run_body)
+                self.assertIn('#[cfg(test)]\nfn receive_play(', net)
+                play = net[net.index('fn receive_play_with_profile('):net.index('fn configure(')]
+                start = play.split('play::Clientbound::StartConfiguration(_) => {', 1)[1].split('play::Clientbound::CookieRequest', 1)[0]
+                self.assertIn('configure_with_profile(', start)
+                self.assertNotIn('configure(\n', start.replace('configure_with_profile(', ''))
+                self.assertIn('false,\n                    early_profile,\n                )?', start)
+                transfer = play.split('play::Clientbound::Transfer(p) => {', 1)[1]
+                self.assertLess(transfer.index('if early_profile.is_some()'), transfer.index('Event::Transfer {'))
+                self.assertIn('play/transfer: explicit NeoForge profile must be reselected', transfer)
             def test_opt_in_and_offer_suppression(self):
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('early_profile: Option<early_configuration::Profile>', net)
@@ -109,8 +124,11 @@ def main():
                 self.assertIn('modded_play_boundary_not_implemented', early)
                 self.assertIn('self.bridge.reset()', early)
             def test_default_reconfiguration_still_uses_original_path(self):
+                # Reconfiguration passes the connection's own profile: None for every
+                # default connection, so it is the same profile-less configure path.
                 body = net.split('play::Clientbound::StartConfiguration(_) => {', 1)[1]
-                self.assertIn('let registries = configure(', body)
+                self.assertIn('let registries = configure_with_profile(', body)
+                self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('resources,\n        payloads,\n        initial,\n        None,', net)
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(Structure)
         assert unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
