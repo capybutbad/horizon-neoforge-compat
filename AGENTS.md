@@ -1,4 +1,4 @@
-# Owner increment — connection-wide explicit resource ledger (hosted validation PENDING; no points)
+# Owner increment — connection-wide explicit resource ledger (hosted validation PASSED; no points)
 
 Continues verified code 4f7bfea05574e5d92f9c8676631f812b998f5367 (hosted run
 46291405604) and evidence HEAD 54f3b79ec014605fe5286d17ac80cff501f15457. It
@@ -54,6 +54,7 @@ reconnect after transfer stays refused. **32/100; CANNOT JOIN.** Both finish
 refusals and the default split/flag opt-outs remain. No mod rewrites, live
 tests, merge, force push, visibility or schedule changes. Commit footer:
 `AI-Assisted-By: Viktor`.
+Hosted run 46296587945 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46296587945) PASSED at exact source fbe19c86437cf6650c37c074eb95cfd0f10df159 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 3ec04949f53104abb4052c7ca48cd4b3bd7e60e6aea60184b157228c45249c9c. Retained integration/hosted-46296587945-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 16 companion / 10 early configuration / 28 ordered-owner (all six ledger tests ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 35 driver tests; isolated companion 18; 7 patch structure tests and full-driver passed. Progress metadata runs 46296587938 (push) and 46296595152 (PR) also passed.
 
 --- Prior checkpoint follows ---
 

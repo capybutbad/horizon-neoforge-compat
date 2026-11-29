@@ -1,11 +1,11 @@
-# Owner increment — connection-wide explicit resource ledger (hosted validation PENDING; no points)
+# Owner increment — connection-wide explicit resource ledger (hosted validation PASSED; no points)
 
 Explicit NeoForge connections now share one connection-wide resource ledger.
 Login ingress is charged and bounded by a 60 s lifetime. Every configuration
 epoch, including play re-entries, is admitted against an 8-epoch cap and
 charged both-or-neither with its epoch budget, so the limits no longer reset
 when a server cycles play and configuration. Play traffic is not covered.
-28 ordered-owner tests. See NEXT_AGENT.md.  NOT full owner
+28 ordered-owner tests. See NEXT_AGENT.md. Hosted run 46296587945 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46296587945) PASSED at exact source fbe19c86437cf6650c37c074eb95cfd0f10df159 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 3ec04949f53104abb4052c7ca48cd4b3bd7e60e6aea60184b157228c45249c9c. Retained integration/hosted-46296587945-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 16 companion / 10 early configuration / 28 ordered-owner (all six ledger tests ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 35 driver tests; isolated companion 18; 7 patch structure tests and full-driver passed. Progress metadata runs 46296587938 (push) and 46296595152 (PR) also passed. NOT full owner
 completion. **32/100; CANNOT JOIN.** All finish gates and default opt-outs
 remain.
 
