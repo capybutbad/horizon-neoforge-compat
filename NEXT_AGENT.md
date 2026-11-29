@@ -1,3 +1,62 @@
+# Owner increment — connection-wide explicit resource ledger (hosted validation PENDING; no points)
+
+Continues verified code 4f7bfea05574e5d92f9c8676631f812b998f5367 (hosted run
+46291405604) and evidence HEAD 54f3b79ec014605fe5286d17ac80cff501f15457. It
+closes part of the "connection-wide login/play resource policy" gap in
+docs/ordered-connection-owner.md. Before this change, every play
+StartConfiguration minted a fresh `ConfigurationBudget`, so a server could reset
+the explicit-profile limits by cycling play and configuration. Explicit login
+ingress also had no bound.
+
+- `Profile` now carries `ConnectionLimits`. The defaults are 8 configuration
+  epochs, 65,536 packets, 256 MiB, 64 login packets and a 60 s login lifetime.
+  These are conservative local policy, not negotiated NeoForge limits.
+  `Profile::with_connection_limits` accepts only tightening; zero values and
+  increases are rejected (`invalid_connection_limits`).
+- `run` creates one `ordered_owner::ExplicitConnection { profile, ledger }`
+  before the handshake. It is then passed to every `configure_with_profile`
+  and `receive_play_with_profile` call for the connection.
+- Login: each explicit login packet is charged (`len + 5`) to the ledger before
+  it is decoded. The login read loop is bounded by an absolute login deadline,
+  and an idle server ends the connection with `connection/login: login lifetime
+  exceeded`. The deadline is cleared at LoginFinished.
+- Configuration: every epoch (initial and re-entered) is admitted through
+  `admit_configuration()` after the re-entry writer barrier and before
+  ordering, the owner and the bridge. Its budget is
+  `ConfigurationBudget::for_connection`, which debits the epoch and the
+  connection ledger both-or-neither. Any refusal (epoch or connection) poisons
+  the ledger permanently.
+- Play packets are NOT charged by the ledger; they stay under the existing play
+  ingress budget. Login egress is not charged separately.
+
+Six new actual-runtime regressions are in `ordered_owner_tests`. They drive
+the real `run` over TCP, or the real adapted play/configuration route:
+`owner_connection_ledger_bounds_explicit_login_ingress`,
+`owner_connection_ledger_login_lifetime_expires_without_traffic`,
+`owner_connection_ledger_spans_login_and_configuration` (with a
+default-allowance control),
+`owner_reentered_epoch_charges_remaining_connection_allowance` (with a spent-0
+control), `owner_connection_epoch_limit_refuses_reentry_before_any_bridge` and
+`owner_connection_ledger_charges_atomically_with_the_epoch`. Negative checks
+on the worker (integration/local-negative-connection-ledger.txt) undo each
+mechanism in turn: login charge, epoch admission, a shared ledger (a fresh one
+per epoch) and the login deadline. In every case the targeted tests FAIL, and
+the source is restored afterwards. Driver minimum: ordered-owner 22 → 28.
+check.py gained `test_connection_ledger_spans_login_and_every_epoch`, for 7
+structure tests.
+
+This change is defensive. While the configuration finish refusal stays, no
+explicit-profile connection reaches play, so it is not a joining path and
+earns no points. Still missing for `owner`: negotiated split grants and
+routing, play-phase connection-wide accounting, awaited async host/main-thread
+completion, and generic prepared jobs beyond configuration. Profile-retaining
+reconnect after transfer stays refused. **32/100; CANNOT JOIN.** Both finish
+refusals and the default split/flag opt-outs remain. No mod rewrites, live
+tests, merge, force push, visibility or schedule changes. Commit footer:
+`AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — explicit profile survives play re-entry and transfer (hosted validation PASSED; no points)
 
 Continues verified remote HEAD d6afe4e87940013ba555f31d382f6e899692177c (owner

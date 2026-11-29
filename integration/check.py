@@ -68,6 +68,7 @@ def main():
         net = (root / NET).read_text()
         early = (root / EARLY).read_text()
         writer_src = (root / 'crates/horizon-client/src/net/queued_writer.rs').read_text()
+        owner_src = (root / 'crates/horizon-client/src/net/ordered_owner.rs').read_text()
         class Structure(unittest.TestCase):
             # These are deliberately external patch/ordering contract checks, not
             # substitutes for the included (full-dependency) engine runtime tests.
@@ -100,15 +101,15 @@ def main():
                 # profile-less play wrapper exists only for the engine's own tests.
                 run_body = net[net.index('let registries = configure_with_profile('):net.index('/// One still-open bundle packet')]
                 self.assertIn('receive_play_with_profile(', run_body)
-                self.assertIn('early_profile,\n    )\n}', run_body)
+                self.assertIn('explicit.as_ref(),\n    )\n}', run_body)
                 self.assertIn('#[cfg(test)]\nfn receive_play(', net)
                 play = net[net.index('fn receive_play_with_profile('):net.index('fn configure(')]
                 start = play.split('play::Clientbound::StartConfiguration(_) => {', 1)[1].split('play::Clientbound::CookieRequest', 1)[0]
                 self.assertIn('configure_with_profile(', start)
                 self.assertNotIn('configure(\n', start.replace('configure_with_profile(', ''))
-                self.assertIn('false,\n                    early_profile,\n                )?', start)
+                self.assertIn('false,\n                    explicit,\n                )?', start)
                 transfer = play.split('play::Clientbound::Transfer(p) => {', 1)[1]
-                self.assertLess(transfer.index('if early_profile.is_some()'), transfer.index('Event::Transfer {'))
+                self.assertLess(transfer.index('if explicit.is_some()'), transfer.index('Event::Transfer {'))
                 self.assertIn('play/transfer: explicit NeoForge profile must be reselected', transfer)
                 # Re-entry must await the writer's FIFO barrier (the queued
                 # acknowledgement's adapter transition) before ordering.
@@ -116,6 +117,28 @@ def main():
                 self.assertLess(cfg_body.index('writer.barrier()?.wait(timeout)'), cfg_body.index('.order_configuration()'))
                 self.assertIn('if let (false, Some(writer), Some(budget))', cfg_body)
                 self.assertIn('WriteJob::Barrier(complete) => {', writer_src)
+            def test_connection_ledger_spans_login_and_every_epoch(self):
+                # ONE ledger per explicit connection, created before the handshake,
+                # charged by login ingress before decoding and by every epoch.
+                run_fn = net[net.index('fn run('):net.index('/// One still-open bundle packet')]
+                self.assertLess(run_fn.index('ordered_owner::ExplicitConnection::new'), run_fn.index('handshake::Serverbound::Intention'))
+                self.assertLess(run_fn.index('.set_read_deadline(Some(explicit.ledger.login_deadline()))'), run_fn.index('let profile = loop {'))
+                login = run_fn.split('let profile = loop {', 1)[1]
+                self.assertLess(login.index('.charge_login('), login.index('login::Clientbound::decode(id, &payload)'))
+                self.assertEqual(net.count('ExplicitConnection::new'), 1)
+                cfg_body = net[net.index('fn configure_with_profile('):]
+                self.assertIn('ordered_owner::ConfigurationBudget::for_connection(', cfg_body)
+                self.assertNotIn('ConfigurationBudget::new(', net)
+                positions = [cfg_body.index(x) for x in [
+                    'writer.barrier()?.wait(timeout)',
+                    '.admit_configuration()',
+                    '.order_configuration()',
+                    'ordered_owner::OrderedOwner::new(epoch, profile, None)']]
+                self.assertEqual(positions, sorted(positions))
+                # Both-or-neither debit of epoch window and connection ledger.
+                charge = owner_src[owner_src.index('pub(crate) fn charge(&self, packets: usize, bytes: usize)'):]
+                self.assertLess(charge.index('ledger.next(packets, bytes)'), charge.index('self.used.set(next)'))
+                self.assertLess(charge.index('self.used.set(next)'), charge.index('ledger.used.set(totals)'))
             def test_opt_in_and_offer_suppression(self):
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('early_profile: Option<early_configuration::Profile>', net)

@@ -1,3 +1,16 @@
+# Owner increment — connection-wide explicit resource ledger (hosted validation PENDING; no points)
+
+Explicit NeoForge connections now share one connection-wide resource ledger.
+Login ingress is charged and bounded by a 60 s lifetime. Every configuration
+epoch, including play re-entries, is admitted against an 8-epoch cap and
+charged both-or-neither with its epoch budget, so the limits no longer reset
+when a server cycles play and configuration. Play traffic is not covered.
+28 ordered-owner tests. See NEXT_AGENT.md.  NOT full owner
+completion. **32/100; CANNOT JOIN.** All finish gates and default opt-outs
+remain.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — explicit profile survives play re-entry and transfer (hosted validation PASSED; no points)
 
 Explicit NeoForge connections now keep their profile in play: a play
