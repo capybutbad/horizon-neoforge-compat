@@ -1,3 +1,57 @@
+# Owner increment — split over TCP compression × encryption matrix (local validation PASSED; hosted validation PENDING; no points)
+
+Continues code bc7d73d6f469474ffeb798fcdc4658ad274754f6 (hosted run
+46317299144 PASSED) and evidence HEAD c6d094f. It covers the transport part of
+the "Regression scope" row and the configuration part of the "Serialized
+emission" row in the acceptance matrix in docs/ordered-connection-owner.md.
+Until now the split regressions ran the real `configure_with_profile` only over
+an in-process pipe. Compression, framing and encryption had not been exercised
+together with split on the actual route.
+
+- `ordered_owner_tests` now has a `Wire` transport choice (`Pipe` or `Tcp
+  { compressed, encrypted }`) and `TCP_MATRIX`, which lists all four
+  compression on/off × encryption on/off combinations. `configured_pair_over`
+  sets up a real loopback TCP pair with the chosen transforms on both ends
+  (compression threshold 8, so every fragment is compressed; AES/CFB8). The
+  peer's reads are bounded from its first read, so a mismatch fails instead of
+  hanging. `run_scripted_case_over` runs the real `configure_with_profile` over
+  that transport. The existing pipe helpers delegate to these with `Wire::Pipe`,
+  so the earlier regressions are unchanged.
+- The new regression is
+  `owner_split_both_directions_over_tcp_compression_encryption_matrix`. For
+  every matrix cell, the server grants bidirectional split and sends a
+  clientbound original as split fragments. The owner reassembles it and
+  dispatches it exactly once. The server then triggers an oversized reply,
+  which the owner splits once under the grant. The server reassembles that
+  reply with the real compatibility reassembler and checks it is the pinned
+  serverbound original, byte for byte. Next, an ordinary packet round-trip
+  shows the stream is still in sync after the fragments (no interleaving or
+  framing drift). The configuration finish still refuses
+  (`required_tasks_pending`) and the transport is closed terminally. The
+  bridge sees the originals in order `[neoforge:grant, c:version,
+  neoforge:big, c:version]` and never sees a raw fragment.
+- Over TCP the first write after the peer closes can still be accepted
+  locally. The terminal-transport check therefore retries a bounded number of
+  times until the reset refuses a write; it never accepts a mere read timeout.
+
+check.py gained `test_split_runs_on_tcp_compression_encryption_matrix`, for
+11 structure tests. Driver minimum: ordered-owner 41 → 42. Negative checks on
+the worker (integration/local-negative-tcp-split-matrix.txt) break one thing at
+a time: mismatched encryption keys, compression on one side only, and the
+owner's split emission. The targeted test FAILS in every case, and the source
+is restored afterwards.
+
+This change is defensive. While the configuration finish refusal stays, no
+explicit-profile connection reaches play, so it is not a joining path and earns
+no points. Still missing for `owner`: split routing in play (both directions),
+play-phase connection-wide accounting and generic prepared jobs beyond
+configuration. Profile-retaining reconnect after transfer stays refused.
+**32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
+opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
+schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — negotiated serverbound split emission (hosted validation PASSED; no points)
 
 Continues code 4ef7c006cf281ec31b49091c9297a8812e4eba55 (hosted run

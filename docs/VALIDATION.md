@@ -1,3 +1,15 @@
+# Owner increment — split over TCP compression × encryption matrix (local validation PASSED; hosted validation PENDING; no points)
+
+Both split directions now run on the actual configure route over real TCP for
+every compression on/off × encryption on/off combination. Inbound fragments are
+reassembled and dispatched once, the oversized reply is split once and rebuilds
+the exact original, and the stream stays in sync afterwards. 42 ordered-owner
+tests. See NEXT_AGENT.md.
+ NOT full owner completion. **32/100; CANNOT JOIN.** All
+finish gates and default opt-outs remain.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — negotiated serverbound split emission (hosted validation PASSED; no points)
 
 Configuration replies over the 32,767-byte serverbound limit are now split

@@ -2633,7 +2633,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,2500 @@
+@@ -0,0 +1,2636 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -2699,9 +2699,70 @@ new file mode 100644
 +/// serialization, batch emission, finish refusal and epoch reset on exit.
 +
 +fn ordered_configured_pair() -> (Connection, Connection) {
-+    let (a, b) = horizon_protocol::connection::Pipe::pair();
-+    let mut client = Connection::local(a);
-+    let mut peer = Connection::local(b);
++    configured_pair_over(Wire::Pipe)
++}
++
++/// The transport under a configured pair: the in-process pipe, or real TCP
++/// with Minecraft compression and/or AES-CFB8 encryption already active on
++/// both ends (as after a login that negotiated them).
++#[derive(Clone, Copy, Debug)]
++enum Wire {
++    Pipe,
++    Tcp { compressed: bool, encrypted: bool },
++}
++
++const TCP_MATRIX: [Wire; 4] = [
++    Wire::Tcp {
++        compressed: false,
++        encrypted: false,
++    },
++    Wire::Tcp {
++        compressed: true,
++        encrypted: false,
++    },
++    Wire::Tcp {
++        compressed: false,
++        encrypted: true,
++    },
++    Wire::Tcp {
++        compressed: true,
++        encrypted: true,
++    },
++];
++
++fn configured_pair_over(wire: Wire) -> (Connection, Connection) {
++    let (mut client, mut peer) = match wire {
++        Wire::Pipe => {
++            let (a, b) = horizon_protocol::connection::Pipe::pair();
++            (Connection::local(a), Connection::local(b))
++        }
++        Wire::Tcp {
++            compressed,
++            encrypted,
++        } => {
++            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
++            let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
++            let (server, _) = listener.accept().unwrap();
++            let mut client = Connection::from_stream(stream).unwrap();
++            let mut peer = Connection::from_stream(server).unwrap();
++            // Bounded from the first read: a transform mismatch between the
++            // two ends must fail the test, never block it.
++            peer.reader
++                .set_read_timeout(Some(Duration::from_secs(5)))
++                .unwrap();
++            if compressed {
++                // A low threshold compresses every non-trivial packet,
++                // including each split fragment.
++                client.set_compression(8);
++                peer.set_compression(8);
++            }
++            if encrypted {
++                client.enable_encryption(&[7; 16]);
++                peer.enable_encryption(&[7; 16]);
++            }
++            (client, peer)
++        }
++    };
 +    client.adapt(horizon_protocol::adapter::ServerVersion::V1_21_1);
 +    client
 +        .send(
@@ -3544,6 +3605,62 @@ new file mode 100644
 +            },
 +        );
 +        assert!(error.contains("split_grant_revoked"), "{error}");
++    }
++
++    /// Regression scope: both split directions on the actual configure route
++    /// over real TCP with compression off/on x encryption off/on. Inbound
++    /// fragments are deframed/decrypted/decompressed by the real reader and
++    /// reassembled once; the outbound original is split once and every
++    /// fragment is framed, compressed and encrypted only at actual emission,
++    /// in batch order behind the small reply, under one cipher stream.
++    #[test]
++    fn owner_split_both_directions_over_tcp_compression_encryption_matrix() {
++        for wire in TCP_MATRIX {
++            let grant = GrantCell::default();
++            let (error, (original, count), observed) = run_scripted_case_over(
++                wire,
++                big_script(&grant),
++                Some(grant.clone()),
++                Some(Arc::new(SplitBoth(real_splitter))),
++                Duration::from_secs(10),
++                |peer| {
++                    set_grant(peer, 3);
++                    let (first, last) = version_fragments();
++                    peer.send(&first).unwrap();
++                    peer.send(&last).unwrap();
++                    expect_custom(peer, "c:version", &[1, 1]);
++                    peer.send(&wire_payload("neoforge:big", vec![9])).unwrap();
++                    expect_custom(peer, "neoforge:small", &[9]);
++                    let out = collect_split(peer);
++                    // The stream stays in sync after the fragments.
++                    peer.send(&wire_payload("c:version", vec![1, 1])).unwrap();
++                    expect_custom(peer, "c:version", &[1, 1]);
++                    peer.send(&wire_as_v1_21_1(&cfg::Clientbound::FinishConfiguration(
++                        Empty,
++                    )))
++                    .unwrap();
++                    assert!(peer.recv().is_err(), "no finish acknowledgement");
++                    out
++                },
++            );
++            assert!(
++                error.contains("required_tasks_pending"),
++                "{wire:?}: {error}"
++            );
++            assert!(count >= 2, "{wire:?}: a real multi-part split");
++            let mut r = horizon_protocol::buf::Reader::new(&original);
++            assert_eq!(r.varint().unwrap(), 2, "{wire:?}: pinned serverbound id");
++            assert_eq!(r.string(256).unwrap(), "neoforge:big");
++            assert_eq!(r.rest(), big_body().as_slice(), "{wire:?}: exactly once");
++            assert!(!bridge_saw_split(&observed), "{wire:?}: no raw fragments");
++            let received = observed.received.lock().unwrap();
++            let channels: Vec<&str> = received.iter().map(|(c, _)| c.as_str()).collect();
++            assert_eq!(
++                channels,
++                ["neoforge:grant", "c:version", "neoforge:big", "c:version"],
++                "{wire:?}: each original dispatched exactly once, in order"
++            );
++        }
 +    }
 +}
 +
@@ -4890,6 +5007,18 @@ new file mode 100644
 +    lifetime: Duration,
 +    peer: impl FnOnce(&mut Connection) -> R,
 +) -> (String, R, Arc<Observed>) {
++    run_scripted_case_over(Wire::Pipe, script, grant, split, lifetime, peer)
++}
++
++/// [`run_scripted_case`] over a chosen transport ([`Wire`]).
++fn run_scripted_case_over<R>(
++    wire: Wire,
++    script: HostScript,
++    grant: Option<GrantCell>,
++    split: Option<Arc<dyn early_configuration::SplitHandler>>,
++    lifetime: Duration,
++    peer: impl FnOnce(&mut Connection) -> R,
++) -> (String, R, Arc<Observed>) {
 +    use horizon_world::native_load_context::DataLoadOrigin;
 +    let root = std::env::temp_dir().join(format!("horizon-owner-host-{}", next_serial()));
 +    std::fs::create_dir_all(&root).unwrap();
@@ -4912,7 +5041,7 @@ new file mode 100644
 +    };
 +    let payloads =
 +        crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
-+    let (client, mut peer_conn) = ordered_configured_pair();
++    let (client, mut peer_conn) = configured_pair_over(wire);
 +    let (mut reader, writer) = client.split();
 +    let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
 +    peer_conn
@@ -4951,10 +5080,17 @@ new file mode 100644
 +        let out = peer(&mut peer_conn);
 +        (engine.join().unwrap(), out)
 +    });
-+    assert!(
-+        peer_conn.send(&[0]).is_err(),
-+        "terminal transport, not just a read timeout"
-+    );
++    // A pipe refuses the first write once the client end is gone. Over TCP
++    // the first write after the peer's close can still be accepted locally;
++    // the peer's reset then refuses a later one (never a mere read timeout).
++    let closed = match wire {
++        Wire::Pipe => peer_conn.send(&[0]).is_err(),
++        Wire::Tcp { .. } => (0..100).any(|_| {
++            std::thread::sleep(Duration::from_millis(10));
++            peer_conn.send(&[0]).is_err()
++        }),
++    };
++    assert!(closed, "terminal transport, not just a read timeout");
 +    assert!(writer.lock().unwrap().as_ref().unwrap().send(&[0]).is_err());
 +    assert!(payloads.epoch().is_none());
 +    assert_eq!(observed.starts.load(Ordering::Relaxed), 1);

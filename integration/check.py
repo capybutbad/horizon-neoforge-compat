@@ -69,6 +69,7 @@ def main():
         early = (root / EARLY).read_text()
         writer_src = (root / 'crates/horizon-client/src/net/queued_writer.rs').read_text()
         owner_src = (root / 'crates/horizon-client/src/net/ordered_owner.rs').read_text()
+        owner_tests = (root / 'crates/horizon-client/src/net/ordered_owner_tests.rs').read_text()
         class Structure(unittest.TestCase):
             # These are deliberately external patch/ordering contract checks, not
             # substitutes for the included (full-dependency) engine runtime tests.
@@ -189,6 +190,18 @@ def main():
                 self.assertEqual(net.count('.prepare_outbound(replies)'), 3)
                 self.assertEqual(net.count('emit_reply_batch(\n'), 4)
                 self.assertIn('fn verify_fragments(', owner_src)
+            def test_split_runs_on_tcp_compression_encryption_matrix(self):
+                # Both split directions run on the actual configure route over
+                # real TCP for every compression x encryption combination.
+                self.assertIn('fn owner_split_both_directions_over_tcp_compression_encryption_matrix()', owner_tests)
+                matrix = owner_tests[owner_tests.index('const TCP_MATRIX'):owner_tests.index('fn configured_pair_over(')]
+                for c in ('false', 'true'):
+                    for e in ('false', 'true'):
+                        self.assertIn(f'compressed: {c},\n        encrypted: {e},', matrix)
+                case = owner_tests[owner_tests.index('fn owner_split_both_directions_over_tcp'):]
+                self.assertIn('for wire in TCP_MATRIX', case)
+                self.assertIn('run_scripted_case_over(', case)
+                self.assertIn('configured_pair_over(wire)', owner_tests)
             def test_opt_in_and_offer_suppression(self):
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('early_profile: Option<early_configuration::Profile>', net)
