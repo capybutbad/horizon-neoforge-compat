@@ -5,11 +5,16 @@
 //! remains required. check_bridge.py exercises this actual glue against the
 //! actual patched endpoint and compatibility library without Horizon dependencies.
 //! check_full.py additionally compiles it inside the real patched client library.
-use crate::net::early_configuration::{Bridge, Factory, Failure, Reply, Result, SplitGrant};
+use crate::net::early_configuration::{
+    Bridge, Factory, Failure, MAX_BODY, Reassembly, Reply, Result, SplitGrant, SplitHandler,
+    Splitting,
+};
 use horizon_neoforge_compat::{
     codec::{Id, Phase},
     loader::Loader,
+    modded::{ConnectionProtocol, Flow},
     negotiation::{Direction, Registration},
+    split::{OutboundPacket, OutboundSplitter, Reassembler},
 };
 
 const SPLIT_CHANNEL: &str = "neoforge:split";
@@ -85,6 +90,53 @@ impl Bridge for CompatBridge {
     fn reset(&mut self) {
         if let Some(mut loader) = self.0.take() {
             loader.close();
+        }
+    }
+}
+
+/// The host's installed split handler, backed by the compatibility crate's
+/// bounded split codec in both directions. Installing it on a profile
+/// authorises nothing by itself: the engine uses it only while the epoch's
+/// negotiated grant covers the direction. Not installed by default.
+pub struct CompatSplitHandler;
+impl SplitHandler for CompatSplitHandler {
+    fn reassembler(&self) -> Box<dyn Reassembly> {
+        Box::new(CompatReassembly(Reassembler::new()))
+    }
+    fn splitter(&self) -> Option<Box<dyn Splitting>> {
+        Some(Box::new(CompatSplitter))
+    }
+}
+struct CompatReassembly(Reassembler);
+impl Reassembly for CompatReassembly {
+    fn receive(
+        &mut self,
+        body: &[u8],
+        now_ms: u64,
+    ) -> std::result::Result<Option<Vec<u8>>, String> {
+        self.0.receive(body, now_ms).map_err(|e| e.to_string())
+    }
+    fn check_deadline(&mut self, now_ms: u64) -> std::result::Result<(), String> {
+        self.0.check_deadline(now_ms).map_err(|e| e.to_string())
+    }
+    fn close(&mut self) {
+        self.0.close();
+    }
+    fn pending(&self) -> bool {
+        self.0.pending()
+    }
+}
+struct CompatSplitter;
+impl Splitting for CompatSplitter {
+    /// Serverbound configuration originals only, split at the serverbound
+    /// payload-body limit. An original that fits is never split here.
+    fn encode(&self, original: &[u8]) -> std::result::Result<Vec<Vec<u8>>, String> {
+        let splitter =
+            OutboundSplitter::new(Flow::Serverbound, ConnectionProtocol::Configuration, MAX_BODY)
+                .map_err(|e| e.to_string())?;
+        match splitter.encode(original).map_err(|e| e.to_string())? {
+            OutboundPacket::Split(parts) => Ok(parts),
+            OutboundPacket::Unsplit(_) => Err("original_fits_unsplit".into()),
         }
     }
 }

@@ -173,6 +173,22 @@ def main():
                 self.assertIn('(SplitAuthority::Ungranted, true)', sync)
                 self.assertIn('if let Some(handler) = &self.split', sync)
                 self.assertIn('split_grant_revoked_during_assembly', sync)
+            def test_outbound_split_is_negotiated_verified_and_atomic(self):
+                # Over-limit replies need the negotiated serverbound grant AND an
+                # installed splitter (none by default); bridges never emit raw
+                # split replies; every runtime emission site prepares the batch
+                # (encode once, split once, verify) before its single admission.
+                self.assertIn('fn splitter(&self) -> Option<Box<dyn Splitting>> {\n        None', early)
+                validate = early[early.index('fn validate_batch('):early.index('pub(crate) fn outbound_split_ready(')]
+                self.assertLess(validate.index('"raw_split_reply"'), validate.index('"reply_split_not_negotiated"'))
+                self.assertIn('self.outbound_split_granted()', validate)
+                prepare = owner_src[owner_src.index('pub(crate) fn prepare_outbound('):owner_src.index('pub(crate) fn dispatch(')]
+                self.assertIn('self.sync_split_grant()?', prepare)
+                self.assertLess(prepare.index('self.outbound_revoked'), prepare.index('splitter\n                .encode('))
+                self.assertLess(prepare.index('.encode(&original)'), prepare.index('verify_fragments(&original, &fragments)'))
+                self.assertEqual(net.count('.prepare_outbound(replies)'), 3)
+                self.assertEqual(net.count('emit_reply_batch(\n'), 4)
+                self.assertIn('fn verify_fragments(', owner_src)
             def test_opt_in_and_offer_suppression(self):
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('early_profile: Option<early_configuration::Profile>', net)

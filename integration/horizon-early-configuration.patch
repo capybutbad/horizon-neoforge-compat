@@ -589,7 +589,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              None => Err(Reason::plain("Disconnected")),
          }
      };
-@@ -1793,19 +2177,130 @@
+@@ -1793,19 +2177,141 @@
      };
      // With only engine declarations the client waits for the server's query, so a vanilla
      // server is sent nothing new.
@@ -624,6 +624,11 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +            {
 +                let fence = owner
 +                    .admission_fence()
++                    .map_err(|error| Reason::plain(format!("configuration/host: {error}")))?;
++                // Over-limit replies become negotiated split fragments here,
++                // before the single atomic admission of the whole batch.
++                let replies = owner
++                    .prepare_outbound(replies)
 +                    .map_err(|error| Reason::plain(format!("configuration/host: {error}")))?;
 +                emit_reply_batch(
 +                    writer,
@@ -702,6 +707,9 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                        let fence = owner
 +                            .admission_fence()
 +                            .map_err(|error| Reason::plain(owner_error(&error, &inner.channel)))?;
++                        let replies = owner
++                            .prepare_outbound(replies)
++                            .map_err(|error| Reason::plain(owner_error(&error, &inner.channel)))?;
 +                        emit_reply_batch(
 +                            writer,
 +                            lang,
@@ -713,6 +721,9 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                    ordered_owner::Step::Replies(replies) => {
 +                        let fence = owner
 +                            .admission_fence()
++                            .map_err(|error| Reason::plain(owner_error(&error, &p.channel)))?;
++                        let replies = owner
++                            .prepare_outbound(replies)
 +                            .map_err(|error| Reason::plain(owner_error(&error, &p.channel)))?;
 +                        emit_reply_batch(
 +                            writer,
@@ -727,7 +738,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                  server_build = crate::build_mismatch::decode(&p.data);
              }
-@@ -1945,6 +2440,14 @@
+@@ -1945,6 +2451,14 @@
                  let _ = send.send(Event::ServerLinks(p.links));
              }
              cfg::Clientbound::Transfer(p) => {
@@ -742,7 +753,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  let _ = send.send(Event::Transfer {
                      host: p.host,
                      port: p.port,
-@@ -1953,6 +2456,17 @@
+@@ -1953,6 +2467,17 @@
              }
              cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
              cfg::Clientbound::FinishConfiguration(_) => {
@@ -760,7 +771,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
-@@ -1996,6 +2510,11 @@
+@@ -1996,6 +2521,11 @@
                      .map_err(Reason::plain)?;
                  return Ok(registries);
              }
@@ -776,7 +787,7 @@ diff --git a/crates/horizon-client/src/net/early_configuration.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/early_configuration.rs
-@@ -0,0 +1,556 @@
+@@ -0,0 +1,613 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine-owned, explicitly selected configuration endpoint. No global registration,
 +//! Horizon negotiation, play delivery, or implicit permission from channel lists.
@@ -790,6 +801,11 @@ new file mode 100644
 +const MAX_CHANNELS: usize = 1_024;
 +const MAX_REPLIES: usize = 32;
 +const MAX_REPLY_BYTES: usize = 65_536;
++/// Whole-batch bound once a reply needs negotiated serverbound split. Each split
++/// fragment body is still bounded by [`MAX_BODY`].
++pub const MAX_SPLIT_REPLY_BYTES: usize = 1_048_576;
++/// The registered split transport channel; bridges never emit it directly.
++const SPLIT_CHANNEL_ID: &str = "neoforge:split";
 +/// Outstanding host work per configuration epoch, parked immediate batches included.
 +const MAX_HOST_WORK: usize = 16;
 +
@@ -858,12 +874,32 @@ new file mode 100644
 +    pub fn inbound(self) -> bool {
 +        matches!(self, Self::Clientbound | Self::Bidirectional)
 +    }
++    /// Whether the grant covers client-to-server fragments, the only direction
++    /// this client emits.
++    pub fn outbound(self) -> bool {
++        matches!(self, Self::Serverbound | Self::Bidirectional)
++    }
 +}
 +
 +/// The host's installed inbound split handler. Profiles carry none by default
 +/// (split stays opted out); one supplies a fresh bounded reassembler per grant.
 +pub trait SplitHandler: Send + Sync {
 +    fn reassembler(&self) -> Box<dyn Reassembly>;
++    /// The installed serverbound splitter, if the host supports emitting split
++    /// originals. Default none: inbound-only handlers never split replies.
++    fn splitter(&self) -> Option<Box<dyn Splitting>> {
++        None
++    }
++}
++
++/// A bounded serverbound splitter, supplied by the compatibility layer. It only
++/// encodes: the owner decides when splitting is authorised, verifies that the
++/// fragments reconstruct the original exactly, and admits them atomically.
++pub trait Splitting: Send {
++    /// Split one complete original (protocol-767 packet-id VarInt + body,
++    /// before framing, compression or encryption) into `neoforge:split`
++    /// fragment BODIES (VarInt length, marker, content). Errors are terminal.
++    fn encode(&self, original: &[u8]) -> std::result::Result<Vec<Vec<u8>>, String>;
 +}
 +
 +/// A bounded inbound split reassembler, supplied by the compatibility layer. One
@@ -1264,17 +1300,49 @@ new file mode 100644
 +            return Err(Failure("reply_count_limit"));
 +        }
 +        let mut bytes = 0usize;
++        let mut oversized = false;
 +        for reply in replies {
 +            bytes = bytes.saturating_add(reply.body.len() + reply.channel.len());
++            // Split fragments are produced only by the owner from a negotiated
++            // grant, never handed through raw by a bridge.
++            if reply.channel == SPLIT_CHANNEL_ID {
++                return Err(Failure("raw_split_reply"));
++            }
 +            if !valid_id(&reply.channel)
 +                || !self.profile.owns(&reply.channel)
-+                || reply.body.len() > MAX_BODY
-+                || bytes > MAX_REPLY_BYTES
++                || reply.body.len() > MAX_SPLIT_REPLY_BYTES
++                || bytes > MAX_SPLIT_REPLY_BYTES
 +            {
 +                return Err(Failure("invalid_reply_batch"));
 +            }
++            if reply.body.len() > MAX_BODY {
++                // Only a negotiated serverbound grant plus an installed
++                // splitter may carry an over-limit body; never truncated.
++                if !self.outbound_split_granted() {
++                    return Err(Failure("reply_split_not_negotiated"));
++                }
++                oversized = true;
++            }
++        }
++        if !oversized && bytes > MAX_REPLY_BYTES {
++            return Err(Failure("invalid_reply_batch"));
 +        }
 +        Ok(())
++    }
++    /// Whether this epoch may split an over-limit reply: a live epoch whose
++    /// bridge reports a serverbound/bidirectional grant AND whose profile
++    /// carries a handler with an installed splitter.
++    pub(crate) fn outbound_split_ready(&self) -> bool {
++        !self.failed && self.outbound_split_granted()
++    }
++    /// The grant + installed-splitter check alone. Batch validation runs while
++    /// `receive` holds the epoch provisionally poisoned, so it uses this.
++    fn outbound_split_granted(&self) -> bool {
++        self.bridge.split_grant().outbound()
++            && self
++                .profile
++                .split_handler()
++                .is_some_and(|handler| handler.splitter().is_some())
 +    }
 +    /// The bridge's current negotiated split grant; none once the epoch failed.
 +    pub(crate) fn split_grant(&self) -> SplitGrant {
@@ -1821,7 +1889,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner.rs b/crates/horizon-cli
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner.rs
-@@ -0,0 +1,593 @@
+@@ -0,0 +1,739 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Partial ordered early-configuration owner, not a connection-wide actor.
 +//!
@@ -1852,6 +1920,16 @@ new file mode 100644
 +//! starts ungranted. Reconstructed originals use the actual protocol-767
 +//! decoder exactly once.
 +//!
++//! Outbound (serverbound) split is negotiated the same way. A reply body over
++//! the serverbound payload limit is admitted only while the bridge reports a
++//! serverbound/bidirectional grant AND the installed handler supplies a
++//! [`Splitting`](super::early_configuration::Splitting) encoder. The owner
++//! encodes the original once with the real protocol-767 serverbound id,
++//! splits it once, verifies the fragments reconstruct it exactly, and the
++//! caller admits the whole batch (fragments included) under one fence, budget
++//! charge and awaited write. A withdrawn serverbound grant is never reused in
++//! the epoch, and bridges can never emit raw `neoforge:split` replies.
++//!
 +//! One [`ExplicitConnection`] carries the connection-wide [`ConnectionLedger`]
 +//! through login and every configuration epoch of that connection, so play
 +//! re-entry renegotiates under the remaining connection allowance rather than a
@@ -1867,6 +1945,82 @@ new file mode 100644
 +use horizon_protocol::{Error, connection::ConfigurationFence};
 +
 +use super::early_configuration::{ConnectionLimits, Endpoint, Profile, Reply, SplitHandler};
++
++/// Encode `reply` as the complete protocol-767 serverbound custom-payload
++/// original (pinned packet id, channel identifier, raw body), the layout the
++/// adapter puts on the wire for an unsplit payload. The engine's unsplit codec
++/// refuses bodies over the vanilla serverbound limit, which is exactly why this
++/// original needs split; the explicit early profile is protocol 767 only.
++fn serverbound_original(reply: Reply) -> horizon_protocol::Result<Vec<u8>> {
++    use horizon_protocol::{
++        State, adapter::ServerVersion, buf::Writer, ids::configuration::serverbound as sb,
++    };
++    let pinned = ServerVersion::V1_21_1
++        .serverbound_id_up(State::Configuration, sb::CUSTOM_PAYLOAD)
++        .ok_or_else(|| Error::new("split_original_unmapped"))?;
++    let mut original = Writer::new();
++    original
++        .data
++        .try_reserve_exact(5 + 3 + reply.channel.len() + reply.body.len())
++        .map_err(|_| Error::new("split_original_allocation"))?;
++    original.varint(pinned);
++    original.string(&reply.channel);
++    original.bytes(&reply.body);
++    Ok(original.data)
++}
++
++fn read_varint(bytes: &[u8]) -> Option<(u32, usize)> {
++    let mut value = 0u32;
++    for (i, byte) in bytes.iter().take(5).enumerate() {
++        value |= u32::from(byte & 127) << (7 * i);
++        if byte & 128 == 0 {
++            return Some((value, i + 1));
++        }
++    }
++    None
++}
++
++/// The splitter's output must be a real multi-part split of exactly `original`:
++/// 2..=256 fragments, each within the serverbound body limit, with First /
++/// Middle / Last markers whose contents concatenate to the original.
++fn verify_fragments(original: &[u8], fragments: &[Vec<u8>]) -> Result<(), &'static str> {
++    use super::early_configuration::MAX_BODY;
++    const INVALID: &str = "invalid_split_encoding";
++    if fragments.len() < 2 || fragments.len() > 256 {
++        return Err(INVALID);
++    }
++    let mut at = 0usize;
++    let last = fragments.len() - 1;
++    for (index, body) in fragments.iter().enumerate() {
++        if body.len() > MAX_BODY {
++            return Err(INVALID);
++        }
++        let (length, start) = read_varint(body).ok_or(INVALID)?;
++        let rest = &body[start..];
++        if length as usize != rest.len() || rest.len() < 2 {
++            return Err(INVALID);
++        }
++        let marker = if index == 0 {
++            1
++        } else if index == last {
++            2
++        } else {
++            0
++        };
++        if rest[0] != marker {
++            return Err(INVALID);
++        }
++        let content = &rest[1..];
++        if original.get(at..at + content.len()) != Some(content) {
++            return Err(INVALID);
++        }
++        at += content.len();
++    }
++    if at != original.len() {
++        return Err(INVALID);
++    }
++    Ok(())
++}
 +
 +/// The registered split transport channel. A local constant so the engine patch
 +/// stays dependency-free; the compatibility crate uses the same literal.
@@ -1917,6 +2071,10 @@ new file mode 100644
 +    /// The host's installed split handler, from the profile; `None` by default.
 +    split: Option<std::sync::Arc<dyn SplitHandler>>,
 +    split_authority: SplitAuthority,
++    /// Serverbound grant observed / withdrawn in this epoch. Once withdrawn,
++    /// outbound split stays refused for the rest of the epoch.
++    outbound_seen: bool,
++    outbound_revoked: bool,
 +    /// The adapter incarnation this epoch began in, once bound by the runtime.
 +    /// Loader work and reply admission are valid only while it stays current.
 +    fence: Option<ConfigurationFence>,
@@ -1949,6 +2107,8 @@ new file mode 100644
 +            },
 +            reassembly,
 +            split: profile.split_handler(),
++            outbound_seen: false,
++            outbound_revoked: false,
 +            fence: None,
 +            base: Instant::now(),
 +            terminated: false,
@@ -2072,12 +2232,13 @@ new file mode 100644
 +    /// removes it for the rest of the epoch (terminal if an assembly is
 +    /// partial). Never re-installs after revocation.
 +    fn sync_split_grant(&mut self) -> horizon_protocol::Result<()> {
-+        let inbound = self
-+            .endpoint
-+            .as_ref()
-+            .expect("live endpoint")
-+            .split_grant()
-+            .inbound();
++        let grant = self.endpoint.as_ref().expect("live endpoint").split_grant();
++        if grant.outbound() {
++            self.outbound_seen = true;
++        } else if self.outbound_seen {
++            self.outbound_revoked = true;
++        }
++        let inbound = grant.inbound();
 +        match (self.split_authority, inbound) {
 +            (SplitAuthority::Ungranted, true) => {
 +                if let Some(handler) = &self.split {
@@ -2098,6 +2259,59 @@ new file mode 100644
 +            _ => {}
 +        }
 +        Ok(())
++    }
++
++    /// Prepare one validated reply batch for emission. Bodies within the
++    /// serverbound limit pass through unchanged. Each over-limit reply is
++    /// encoded ONCE as a protocol-767 serverbound custom-payload original, split
++    /// ONCE by the installed splitter and verified to reconstruct that original
++    /// exactly. Any failure is terminal and returns nothing, so the caller never
++    /// admits a partial batch. The grant is re-read here: a serverbound grant
++    /// withdrawn since validation (or earlier in the epoch) refuses.
++    pub(crate) fn prepare_outbound(
++        &mut self,
++        replies: Vec<Reply>,
++    ) -> horizon_protocol::Result<Vec<Reply>> {
++        use super::early_configuration::MAX_BODY;
++        if replies.iter().all(|reply| reply.body.len() <= MAX_BODY) {
++            return Ok(replies);
++        }
++        if self.terminated {
++            return Err(Error::new("terminated owner epoch"));
++        }
++        self.check_fence()?;
++        self.sync_split_grant()?;
++        if self.outbound_revoked {
++            return Err(self.fail(Error::new("split_grant_revoked")));
++        }
++        if !self
++            .endpoint
++            .as_ref()
++            .expect("live endpoint")
++            .outbound_split_ready()
++        {
++            return Err(self.fail(Error::new("reply_split_not_negotiated")));
++        }
++        let Some(splitter) = self.split.as_ref().and_then(|handler| handler.splitter()) else {
++            return Err(self.fail(Error::new("split_handler_not_installed")));
++        };
++        let mut out = Vec::new();
++        for reply in replies {
++            if reply.body.len() <= MAX_BODY {
++                out.push(reply);
++                continue;
++            }
++            let original = serverbound_original(reply).map_err(|error| self.fail(error))?;
++            let fragments = splitter
++                .encode(&original)
++                .map_err(|error| self.fail(Error::new(format!("split_encode: {error}"))))?;
++            verify_fragments(&original, &fragments).map_err(|why| self.fail(Error::new(why)))?;
++            out.extend(fragments.into_iter().map(|body| Reply {
++                channel: SPLIT_CHANNEL.to_owned(),
++                body,
++            }));
++        }
++        Ok(out)
 +    }
 +
 +    /// Dispatch the inner custom payload of a reconstructed original the caller
@@ -2419,7 +2633,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,2236 @@
+@@ -0,0 +1,2500 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -3066,6 +3280,270 @@ new file mode 100644
 +        assert!(second.is_terminated());
 +        assert_eq!(observed.starts.load(Ordering::Relaxed), 3);
 +        assert_eq!(observed.resets.load(Ordering::Relaxed), 3);
++    }
++
++    /// The real compatibility serverbound splitter behind the engine trait. It
++    /// only encodes; the owner authorises, verifies and admits.
++    struct CompatSplitter;
++    impl early_configuration::Splitting for CompatSplitter {
++        fn encode(&self, original: &[u8]) -> std::result::Result<Vec<Vec<u8>>, String> {
++            let splitter = OutboundSplitter::new(
++                Flow::Serverbound,
++                ConnectionProtocol::Configuration,
++                early_configuration::MAX_BODY,
++            )
++            .map_err(|e| e.to_string())?;
++            match splitter.encode(original).map_err(|e| e.to_string())? {
++                OutboundPacket::Split(parts) => Ok(parts),
++                OutboundPacket::Unsplit(_) => Err("original fits unsplit".into()),
++            }
++        }
++    }
++
++    /// A broken splitter, to prove the owner verifies the encoding itself.
++    struct Corrupt(&'static str);
++    impl early_configuration::Splitting for Corrupt {
++        fn encode(&self, original: &[u8]) -> std::result::Result<Vec<Vec<u8>>, String> {
++            let mut parts = CompatSplitter.encode(original)?;
++            match self.0 {
++                "drop_last" => {
++                    parts.pop();
++                }
++                "single" => parts.truncate(1),
++                "content" => {
++                    let last = parts.last_mut().unwrap();
++                    let byte = last.last_mut().unwrap();
++                    *byte ^= 1;
++                }
++                "oversized" => {
++                    let merged: Vec<u8> = original.to_vec();
++                    parts = vec![fragment(1, &merged[..1]), fragment(2, &merged[1..])];
++                }
++                _ => return Err("host_split_failed".into()),
++            }
++            Ok(parts)
++        }
++    }
++
++    /// A host handler with both directions installed (or a chosen splitter).
++    struct SplitBoth(fn() -> Box<dyn early_configuration::Splitting>);
++    impl early_configuration::SplitHandler for SplitBoth {
++        fn reassembler(&self) -> Box<dyn ordered_owner::Reassembly> {
++            Box::new(CompatReassembly(Reassembler::new()))
++        }
++        fn splitter(&self) -> Option<Box<dyn early_configuration::Splitting>> {
++            Some((self.0)())
++        }
++    }
++    fn real_splitter() -> Box<dyn early_configuration::Splitting> {
++        Box::new(CompatSplitter)
++    }
++
++    const BIG: usize = 40_000;
++    fn big_body() -> Vec<u8> {
++        (0..BIG).map(|i| (i * 31 % 251) as u8).collect()
++    }
++
++    /// [`grant_script`] plus `neoforge:big [k]`, answered by a small reply and
++    /// then an over-limit reply in the same batch, and `neoforge:raw`, answered
++    /// by a raw split fragment (which a bridge must never emit).
++    fn big_script(grant: &GrantCell) -> HostScript {
++        let base = grant_script(grant);
++        Arc::new(move |channel, body, host| match channel {
++            "neoforge:big" => Ok(vec![
++                host_reply("neoforge:small", body),
++                host_reply("neoforge:big", &big_body()),
++            ]),
++            "neoforge:raw" => Ok(vec![host_reply(
++                ordered_owner::SPLIT_CHANNEL,
++                &fragment(1, &[2]),
++            )]),
++            _ => base(channel, body, host),
++        })
++    }
++
++    /// Read serverbound `neoforge:split` fragments until the real compatibility
++    /// reassembler completes one original; returns it and the fragment count.
++    fn collect_split(peer: &mut Connection) -> (Vec<u8>, usize) {
++        let mut reassembler = Reassembler::new();
++        let mut count = 0;
++        loop {
++            let (id, bytes) = peer.recv().expect("a split fragment");
++            let cfg::Serverbound::CustomPayload(p) = cfg::Serverbound::decode(id, &bytes).unwrap()
++            else {
++                panic!("expected a split fragment");
++            };
++            assert_eq!(p.channel, ordered_owner::SPLIT_CHANNEL);
++            assert!(p.data.len() <= early_configuration::MAX_BODY);
++            count += 1;
++            if let Some(original) = reassembler.receive(&p.data, 0).unwrap() {
++                return (original, count);
++            }
++        }
++    }
++
++    /// Actual route: under a negotiated serverbound (or bidirectional) grant
++    /// with an installed splitter, an over-limit reply is encoded once as the
++    /// protocol-767 serverbound custom payload, split once and written in batch
++    /// order behind the small reply before it. The server-side reassembly
++    /// yields exactly the original reply.
++    #[test]
++    fn owner_oversized_reply_is_split_once_under_a_negotiated_serverbound_grant() {
++        for g in [2, 3] {
++            let grant = GrantCell::default();
++            let (error, (original, count), observed) = run_scripted_case(
++                big_script(&grant),
++                Some(grant.clone()),
++                Some(Arc::new(SplitBoth(real_splitter))),
++                Duration::from_secs(10),
++                |peer| {
++                    set_grant(peer, g);
++                    peer.send(&wire_payload("neoforge:big", vec![9])).unwrap();
++                    expect_custom(peer, "neoforge:small", &[9]);
++                    let out = collect_split(peer);
++                    peer.send(&wire_as_v1_21_1(&cfg::Clientbound::FinishConfiguration(
++                        Empty,
++                    )))
++                    .unwrap();
++                    assert!(peer.recv().is_err(), "nothing after the split original");
++                    out
++                },
++            );
++            assert!(error.contains("required_tasks_pending"), "{g}: {error}");
++            assert!(count >= 2, "{g}: a real multi-part split");
++            // Protocol 767 configuration serverbound custom_payload is id 2,
++            // then the channel identifier and the raw body. (The engine's own
++            // unsplit decoder caps bodies at the vanilla limit, as the server's
++            // registered split codec does not.)
++            let mut r = horizon_protocol::buf::Reader::new(&original);
++            assert_eq!(r.varint().unwrap(), 2, "{g}: pinned serverbound id");
++            assert_eq!(r.string(256).unwrap(), "neoforge:big");
++            assert_eq!(
++                r.rest(),
++                big_body().as_slice(),
++                "{g}: the reply exactly once"
++            );
++            assert_eq!(observed.received.lock().unwrap().len(), 2);
++        }
++    }
++
++    /// No serverbound grant (none, or clientbound only), an inbound-only host
++    /// handler, or the default profile without any handler: the over-limit
++    /// reply refuses at validation and NOTHING of its batch is written.
++    #[test]
++    fn owner_oversized_reply_without_serverbound_grant_refuses_before_any_write() {
++        for (case, g, handler) in [
++            ("ungranted", None, 1),
++            ("clientbound", Some(1), 1),
++            ("inbound_only_handler", Some(3), 2),
++            ("default_profile", Some(3), 0),
++        ] {
++            let grant = GrantCell::default();
++            let split: Option<Arc<dyn early_configuration::SplitHandler>> = match handler {
++                1 => Some(Arc::new(SplitBoth(real_splitter))),
++                2 => Some(Arc::new(CompatSplit)),
++                _ => None,
++            };
++            let (error, (), _) = run_scripted_case(
++                big_script(&grant),
++                Some(grant.clone()),
++                split,
++                Duration::from_secs(10),
++                |peer| {
++                    if let Some(g) = g {
++                        set_grant(peer, g);
++                    }
++                    peer.send(&wire_payload("neoforge:big", vec![9])).unwrap();
++                    assert!(peer.recv().is_err(), "{case}: no part of the batch");
++                },
++            );
++            assert!(
++                error.contains("neoforge:big") && error.contains("reply_split_not_negotiated"),
++                "{case}: {error}"
++            );
++        }
++    }
++
++    /// The owner verifies the splitter's output against the original: a
++    /// missing last fragment, a single fragment, altered content, an over-limit
++    /// fragment or a host splitter error is terminal and nothing is written.
++    #[test]
++    fn owner_verifies_split_encoding_and_admits_nothing_on_failure() {
++        fn drop_last() -> Box<dyn early_configuration::Splitting> {
++            Box::new(Corrupt("drop_last"))
++        }
++        fn single() -> Box<dyn early_configuration::Splitting> {
++            Box::new(Corrupt("single"))
++        }
++        fn content() -> Box<dyn early_configuration::Splitting> {
++            Box::new(Corrupt("content"))
++        }
++        fn oversized() -> Box<dyn early_configuration::Splitting> {
++            Box::new(Corrupt("oversized"))
++        }
++        fn failing() -> Box<dyn early_configuration::Splitting> {
++            Box::new(Corrupt("fail"))
++        }
++        for (case, make, expected) in [
++            (
++                "drop_last",
++                drop_last as fn() -> _,
++                "invalid_split_encoding",
++            ),
++            ("single", single, "invalid_split_encoding"),
++            ("content", content, "invalid_split_encoding"),
++            ("oversized", oversized, "invalid_split_encoding"),
++            ("failing", failing, "split_encode: host_split_failed"),
++        ] {
++            let grant = GrantCell::default();
++            let (error, (), _) = run_scripted_case(
++                big_script(&grant),
++                Some(grant.clone()),
++                Some(Arc::new(SplitBoth(make))),
++                Duration::from_secs(10),
++                |peer| {
++                    set_grant(peer, 2);
++                    peer.send(&wire_payload("neoforge:big", vec![9])).unwrap();
++                    assert!(peer.recv().is_err(), "{case}: no part of the batch");
++                },
++            );
++            assert!(error.contains(expected), "{case}: {error}");
++        }
++    }
++
++    /// A bridge can never emit raw split fragments, and a withdrawn serverbound
++    /// grant is not reused in the same epoch even if the bridge re-grants.
++    #[test]
++    fn owner_raw_split_replies_and_revoked_serverbound_grant_refuse() {
++        let grant = GrantCell::default();
++        let (error, (), _) = run_scripted_case(
++            big_script(&grant),
++            Some(grant.clone()),
++            Some(Arc::new(SplitBoth(real_splitter))),
++            Duration::from_secs(10),
++            |peer| {
++                set_grant(peer, 3);
++                peer.send(&wire_payload("neoforge:raw", vec![0])).unwrap();
++                assert!(peer.recv().is_err(), "no raw fragment escapes");
++            },
++        );
++        assert!(error.contains("raw_split_reply"), "{error}");
++
++        let grant = GrantCell::default();
++        let (error, (), _) = run_scripted_case(
++            big_script(&grant),
++            Some(grant.clone()),
++            Some(Arc::new(SplitBoth(real_splitter))),
++            Duration::from_secs(10),
++            |peer| {
++                set_grant(peer, 2);
++                set_grant(peer, 0);
++                set_grant(peer, 2);
++                peer.send(&wire_payload("neoforge:big", vec![9])).unwrap();
++                assert!(peer.recv().is_err(), "split stays refused after revocation");
++            },
++        );
++        assert!(error.contains("split_grant_revoked"), "{error}");
 +    }
 +}
 +

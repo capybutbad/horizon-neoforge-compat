@@ -233,6 +233,49 @@ fn split_grant_follows_the_selected_setup_of_a_handler_backed_registration() {
     assert_eq!(fresh.split_grant(), SplitGrant::None);
 }
 
+fn serverbound_split_registration() -> Vec<horizon_neoforge_compat::negotiation::Registration> {
+    // Exact handler coverage: a serverbound channel has a send validator only.
+    let mut registrations = split_registration();
+    let receive = registrations[0].receive.take();
+    registrations[0].direction = horizon_neoforge_compat::negotiation::Direction::Serverbound;
+    registrations[0].validate_send = receive;
+    registrations
+}
+
+#[test]
+fn serverbound_split_registration_grants_only_outbound_split() {
+    let factory = CompatFactory { pack_sha256: [7; 32], registrations: serverbound_split_registration };
+    let mut bridge = factory.create([7; 32]).unwrap();
+    bridge.receive("neoforge:register", &[0]).unwrap();
+    assert_eq!(bridge.split_grant(), SplitGrant::None);
+    bridge.receive("neoforge:network", &split_setup_body()).unwrap();
+    let grant = bridge.split_grant();
+    assert_eq!(grant, SplitGrant::Serverbound);
+    assert!(grant.outbound() && !grant.inbound());
+    bridge.reset();
+    assert_eq!(bridge.split_grant(), SplitGrant::None);
+}
+
+#[test]
+fn companion_split_handler_round_trips_serverbound_originals() {
+    let handler = super::CompatSplitHandler;
+    let splitter = handler.splitter().expect("serverbound splitter installed");
+    let mut original = vec![2u8];
+    original.extend((0..40_000u32).map(|i| (i % 251) as u8));
+    let parts = splitter.encode(&original).unwrap();
+    assert!(parts.len() >= 2);
+    assert!(parts.iter().all(|part| part.len() <= MAX_BODY));
+    let mut reassembler = handler.reassembler();
+    let mut restored = None;
+    for part in &parts {
+        assert!(restored.is_none(), "completes only on the last fragment");
+        restored = reassembler.receive(part, 0).unwrap();
+    }
+    assert_eq!(restored, Some(original));
+    assert!(!reassembler.pending());
+    assert!(splitter.encode(&[2, 0]).is_err(), "an original that fits is never split");
+}
+
 // Full-engine-only tests use actual Horizon dependencies. The standalone checker
 // sets compat_isolated; no fake Horizon API is supplied in that test mode.
 #[allow(unexpected_cfgs)]

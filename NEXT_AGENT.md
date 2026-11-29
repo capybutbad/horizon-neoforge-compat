@@ -1,3 +1,70 @@
+# Owner increment — negotiated serverbound split emission (local validation PASSED; hosted validation PENDING; no points)
+
+Continues code 4ef7c006cf281ec31b49091c9297a8812e4eba55 (hosted run
+46314215754 PASSED) and evidence HEAD 89a522e. It implements the outbound half
+of the "Negotiated authority" row and the configuration part of the
+"Exactly-once transforms" and "Atomic admission" rows of the acceptance matrix
+in docs/ordered-connection-owner.md. Before this change any reply body over
+the 32,767-byte serverbound custom-payload limit was refused, even when the
+server had negotiated a serverbound `neoforge:split` channel.
+
+- `early_configuration::Splitting` is a host-supplied serverbound encoder.
+  `SplitHandler::splitter()` returns none by default, so inbound-only handlers
+  and the default profile (no handler) never split. `SplitGrant::outbound()`
+  covers the serverbound and bidirectional grants.
+- Batch validation (`Endpoint::validate_batch`) admits an over-limit body only
+  while the bridge reports an outbound grant AND the installed handler supplies
+  a splitter. Otherwise it fails with `reply_split_not_negotiated`. A batch
+  that needs split is bounded at 1 MiB (`MAX_SPLIT_REPLY_BYTES`). A bridge
+  reply on `neoforge:split` itself is refused (`raw_split_reply`): only the
+  owner produces fragments.
+- `OrderedOwner::prepare_outbound` runs at all three runtime emission sites
+  (immediate replies, a reassembled original's replies, and completed host
+  work), after the epoch's admission fence and before the single awaited
+  `emit_reply_batch`. It re-reads the grant, refuses a serverbound grant
+  withdrawn earlier in the epoch (`split_grant_revoked`, never reused), and
+  encodes each over-limit reply ONCE as the protocol-767 serverbound
+  custom-payload original (pinned id from the adapter table, channel, raw
+  body). It splits that original ONCE and verifies the fragments: 2..=256,
+  each within the body limit, First/Middle/Last markers, and contents that
+  concatenate to exactly the original (`invalid_split_encoding`). Any failure
+  is terminal and nothing of the batch is written. The fragments are charged
+  and written in the batch's order together with the other replies, under one
+  fence, budget charge and awaited write.
+- The companion (`integration/compat_bridge.rs`) adds `CompatSplitHandler`. It
+  installs both directions from the crate's bounded `src/split.rs` codec
+  (`Reassembler` and the serverbound `OutboundSplitter`) and is NOT installed
+  by default. A serverbound-only registration grants only outbound split.
+
+There are four new actual-runtime regressions in `ordered_owner_tests`. They
+run the real `configure_with_profile` against a scripted TCP server; the
+server reassembles with the real compatibility reassembler:
+`owner_oversized_reply_is_split_once_under_a_negotiated_serverbound_grant`,
+`owner_oversized_reply_without_serverbound_grant_refuses_before_any_write`,
+`owner_verifies_split_encoding_and_admits_nothing_on_failure` and
+`owner_raw_split_replies_and_revoked_serverbound_grant_refuse`. There are two
+new companion contract tests:
+`serverbound_split_registration_grants_only_outbound_split` and
+`companion_split_handler_round_trips_serverbound_originals` (companion 17 →
+19). check.py gained `test_outbound_split_is_negotiated_verified_and_atomic`,
+for 10 structure tests. Driver minimums: companion 17 → 19, ordered-owner
+37 → 41. Negative checks on the worker
+(integration/local-negative-outbound-split.txt) undo each mechanism in turn:
+the split itself, the grant check, fragment verification, the no-reuse rule
+and the raw-reply refusal. The targeted tests FAIL in every case, and the
+source is restored afterwards.
+
+This change is defensive. While the configuration finish refusal stays, no
+explicit-profile connection reaches play, so it is not a joining path and earns
+no points. Still missing for `owner`: split routing in play (both directions),
+play-phase connection-wide accounting and generic prepared jobs beyond
+configuration. Profile-retaining reconnect after transfer stays refused.
+**32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
+opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
+schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — negotiated configuration split authority (hosted validation PASSED; no points)
 
 Continues code e1a768b925ef84d1fb87b133aa32aecd5377638b (hosted run

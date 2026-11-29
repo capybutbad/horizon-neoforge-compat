@@ -1,3 +1,17 @@
+# Owner increment — negotiated serverbound split emission (local validation PASSED; hosted validation PENDING; no points)
+
+Configuration replies over the 32,767-byte serverbound limit are now split
+only under a negotiated serverbound `neoforge:split` grant with an installed
+host splitter. They are encoded and split once, verified to rebuild the
+original exactly, and written atomically with their batch. Otherwise they are
+refused before anything is written. Bridges cannot emit raw fragments, and a
+revoked grant is never reused. Split stays opted out by default. 41
+ordered-owner tests. See NEXT_AGENT.md.
+ NOT full owner completion. **32/100; CANNOT JOIN.** All
+finish gates and default opt-outs remain.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — negotiated configuration split authority (hosted validation PASSED; no points)
 
 The owner now installs configuration split reassembly only from a negotiated,
