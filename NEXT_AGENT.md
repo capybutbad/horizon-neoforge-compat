@@ -1,4 +1,4 @@
-# Owner increment — split over TCP compression × encryption matrix (local validation PASSED; hosted validation PENDING; no points)
+# Owner increment — split over TCP compression × encryption matrix (hosted validation PASSED; no points)
 
 Continues code bc7d73d6f469474ffeb798fcdc4658ad274754f6 (hosted run
 46317299144 PASSED) and evidence HEAD c6d094f. It covers the transport part of
@@ -49,7 +49,7 @@ configuration. Profile-retaining reconnect after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
 schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
-
+Hosted run 46322056564 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46322056564) PASSED at exact source 77ba6dee048cda775002eda515c6ab7c69ca2067 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 12595739417c01cbd9cdc7256ad2b1c2db9ed3c1fd87e0f1ca857422994d2b88. Retained integration/hosted-46322056564-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 19 companion / 10 early configuration / 42 ordered-owner (including owner_split_both_directions_over_tcp_compression_encryption_matrix ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 10 patch structure tests and full-driver passed. Progress metadata runs 46322056519 (push) and 46322062131 (PR) also passed.
 --- Prior checkpoint follows ---
 
 # Owner increment — negotiated serverbound split emission (hosted validation PASSED; no points)
