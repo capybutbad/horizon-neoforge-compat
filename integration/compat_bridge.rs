@@ -5,8 +5,14 @@
 //! remains required. check_bridge.py exercises this actual glue against the
 //! actual patched endpoint and compatibility library without Horizon dependencies.
 //! check_full.py additionally compiles it inside the real patched client library.
-use crate::net::early_configuration::{Bridge, Factory, Failure, Reply, Result};
-use horizon_neoforge_compat::{loader::Loader, negotiation::Registration};
+use crate::net::early_configuration::{Bridge, Factory, Failure, Reply, Result, SplitGrant};
+use horizon_neoforge_compat::{
+    codec::{Id, Phase},
+    loader::Loader,
+    negotiation::{Direction, Registration},
+};
+
+const SPLIT_CHANNEL: &str = "neoforge:split";
 
 /// Constructs fresh handler state for each connection. This version only accepts
 /// stateless body callbacks; no stateful required mod/task adapters are supplied.
@@ -19,13 +25,39 @@ impl Factory for CompatFactory {
         if self.pack_sha256 == [0; 32] || inventory != self.pack_sha256 {
             return Err(Failure("inventory_mismatch"));
         }
-        let loader = Loader::new("1.21.1", 767, "21.1.248", (self.registrations)())
+        let registrations = (self.registrations)();
+        // The direction the host registered (with real handlers) for the
+        // configuration split channel, if any. Default registrations have none.
+        let split = registrations
+            .iter()
+            .find(|r| r.phase == Phase::Configuration && r.id.as_str() == SPLIT_CHANNEL)
+            .map(|r| r.direction);
+        let loader = Loader::new("1.21.1", 767, "21.1.248", registrations)
             .map_err(|_| Failure("invalid_compatibility_registrations"))?;
-        Ok(Box::new(CompatBridge(Some(loader))))
+        Ok(Box::new(CompatBridge(Some(loader), split)))
     }
 }
-struct CompatBridge(Option<Loader>);
+struct CompatBridge(Option<Loader>, Option<Direction>);
 impl Bridge for CompatBridge {
+    /// Granted only while the server's selected setup accepted the host's own
+    /// handler-backed configuration split registration in this live epoch.
+    /// Failure, close and reset clear the loader's accepted set.
+    fn split_grant(&self) -> SplitGrant {
+        let (Some(loader), Some(direction)) = (self.0.as_ref(), self.1) else {
+            return SplitGrant::None;
+        };
+        let Ok(id) = Id::parse(SPLIT_CHANNEL) else {
+            return SplitGrant::None;
+        };
+        if !loader.accepted().contains(&(Phase::Configuration, id)) {
+            return SplitGrant::None;
+        }
+        match direction {
+            Direction::Clientbound => SplitGrant::Clientbound,
+            Direction::Serverbound => SplitGrant::Serverbound,
+            Direction::Bidirectional => SplitGrant::Bidirectional,
+        }
+    }
     fn receive(&mut self, channel: &str, body: &[u8]) -> Result<Vec<Reply>> {
         let loader = self
             .0

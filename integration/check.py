@@ -157,6 +157,22 @@ def main():
                 self.assertLess(drop.index('self.host.close()'), drop.index('self.bridge.reset()'))
                 self.assertIn('fn bind_host(&mut self, host: HostCompletions)', early)
                 self.assertIn('pub(crate) fn host_completions(', owner_src)
+            def test_split_authority_is_negotiated_and_revocable(self):
+                # A reassembler exists only from the bridge's negotiated inbound
+                # grant plus the profile's installed handler (none by default);
+                # the grant is re-read before every fragment and after every
+                # bridge call, and fragments without it refuse before the bridge.
+                self.assertIn('ordered_owner::OrderedOwner::new(epoch, profile, None)', net)
+                self.assertIn('fn split_grant(&self) -> SplitGrant {\n        SplitGrant::None', early)
+                self.assertIn('split: None,', early)
+                receive = owner_src[owner_src.index('pub(crate) fn receive('):owner_src.index('pub(crate) fn dispatch(')]
+                self.assertLess(receive.index('self.sync_split_grant()?'), receive.index('reassembler.receive(body, now)'))
+                self.assertLess(receive.index('"split_not_negotiated"'), receive.index('.receive(channel, body)'))
+                self.assertLess(receive.index('.receive(channel, body)'), receive.rindex('self.sync_split_grant()?'))
+                sync = owner_src[owner_src.index('fn sync_split_grant('):]
+                self.assertIn('(SplitAuthority::Ungranted, true)', sync)
+                self.assertIn('if let Some(handler) = &self.split', sync)
+                self.assertIn('split_grant_revoked_during_assembly', sync)
             def test_opt_in_and_offer_suppression(self):
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('early_profile: Option<early_configuration::Profile>', net)

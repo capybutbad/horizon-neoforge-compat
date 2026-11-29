@@ -1,3 +1,16 @@
+# Owner increment — negotiated configuration split authority (local validation PASSED; hosted validation PENDING; no points)
+
+The owner now installs configuration split reassembly only from a negotiated,
+revocable grant (the selected setup accepted a handler-backed inbound
+`neoforge:split` registration) together with an installed host handler.
+Ungranted, wrong-direction and revoked splits refuse before effects, and
+grants never cross epochs. Split stays opted out by default. 37 ordered-owner
+tests. See NEXT_AGENT.md.
+ NOT full owner completion. **32/100; CANNOT JOIN.** All
+finish gates and default opt-outs remain.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — awaited asynchronous host completion (hosted validation PASSED; no points)
 
 Configuration bridges can now hand work to the host/main thread through an

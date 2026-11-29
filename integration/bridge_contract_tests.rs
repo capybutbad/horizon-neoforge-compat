@@ -172,6 +172,67 @@ fn inventory_is_checked_before_registration_provider_runs() {
     assert_eq!(zero.create([0; 32]).err(), Some(Failure("inventory_mismatch")));
 }
 
+fn split_registration() -> Vec<horizon_neoforge_compat::negotiation::Registration> {
+    use horizon_neoforge_compat::{codec::{Id, Phase}, negotiation::{Direction, Registration}};
+    fn accept(_: &[u8]) -> horizon_neoforge_compat::Result<()> {
+        Ok(())
+    }
+    vec![Registration {
+        phase: Phase::Configuration,
+        id: Id::parse("neoforge:split").unwrap(),
+        version: "1".into(),
+        direction: Direction::Clientbound,
+        optional: true,
+        max_body: 32_767,
+        receive: Some(accept),
+        validate_send: None,
+    }]
+}
+
+fn split_setup_body() -> Vec<u8> {
+    use horizon_neoforge_compat::{
+        codec::Id,
+        modded::{ConnectionProtocol, ModdedSetup, NetworkChannel},
+    };
+    use std::collections::BTreeMap;
+    let id = Id::parse("neoforge:split").unwrap();
+    let channels = BTreeMap::from([(id.clone(), NetworkChannel { id, chosen_version: "1".into() })]);
+    ModdedSetup {
+        phases: BTreeMap::from([(ConnectionProtocol::Configuration, channels)]),
+    }
+    .encode()
+    .unwrap()
+}
+
+#[test]
+fn split_grant_follows_the_selected_setup_of_a_handler_backed_registration() {
+    // Default registrations never grant split, even if a setup names it.
+    let plain = CompatFactory { pack_sha256: [7; 32], registrations: Vec::new };
+    let mut bridge = plain.create([7; 32]).unwrap();
+    assert_eq!(bridge.split_grant(), SplitGrant::None);
+    bridge.receive("neoforge:register", &[0]).unwrap();
+    assert!(bridge.receive("neoforge:network", &split_setup_body()).is_err());
+    assert_eq!(bridge.split_grant(), SplitGrant::None);
+
+    let factory = CompatFactory { pack_sha256: [7; 32], registrations: split_registration };
+    // Registered but not (yet) selected: no grant.
+    let mut bridge = factory.create([7; 32]).unwrap();
+    assert_eq!(bridge.split_grant(), SplitGrant::None);
+    bridge.receive("neoforge:register", &[0]).unwrap();
+    assert_eq!(bridge.split_grant(), SplitGrant::None);
+    bridge.receive("neoforge:network", &split_setup_body()).unwrap();
+    assert_eq!(bridge.split_grant(), SplitGrant::Clientbound);
+    // Reset revokes it; a fresh epoch starts ungranted.
+    bridge.reset();
+    assert_eq!(bridge.split_grant(), SplitGrant::None);
+    let mut fresh = factory.create([7; 32]).unwrap();
+    assert_eq!(fresh.split_grant(), SplitGrant::None);
+    fresh.receive("neoforge:register", &[0]).unwrap();
+    // The optional channel left out of the setup stays disabled.
+    fresh.receive("neoforge:network", &[0]).unwrap();
+    assert_eq!(fresh.split_grant(), SplitGrant::None);
+}
+
 // Full-engine-only tests use actual Horizon dependencies. The standalone checker
 // sets compat_isolated; no fake Horizon API is supplied in that test mode.
 #[allow(unexpected_cfgs)]

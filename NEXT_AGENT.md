@@ -1,3 +1,68 @@
+# Owner increment — negotiated configuration split authority (local validation PASSED; hosted validation PENDING; no points)
+
+Continues code e1a768b925ef84d1fb87b133aa32aecd5377638b (hosted run
+46311667867 PASSED) and evidence HEAD e90802b. It implements the inbound
+configuration part of the "Negotiated authority" row of the acceptance matrix in
+docs/ordered-connection-owner.md. Before this change the owner reassembled
+`neoforge:split` only when a reassembler was injected at construction. The grant
+did not come from the negotiated setup, and nothing could revoke it.
+
+- `early_configuration::SplitGrant` (default `None`) is the per-direction grant
+  a bridge reports through `Bridge::split_grant()` (default: no grant).
+  `Endpoint::split_grant()` reports no grant once the epoch has failed.
+- `SplitHandler` is a real installed handler that produces a fresh
+  `Reassembly`. The profile carries it only when the host opts in
+  (`Profile::with_split_handler`). The default profile has none, so split stays
+  opted out by default and production still builds `OrderedOwner::new(epoch,
+  profile, None)`.
+- The real owner (`ordered_owner.rs`) syncs the grant before every split
+  fragment and after every bridge receive/dispatch. It installs the handler's
+  reassembler only when the negotiated grant includes the inbound direction
+  AND a handler is installed.
+- A split fragment with no installed reassembler refuses before any bridge or
+  host effect, with `split_not_negotiated`, `split_handler_not_installed` or
+  `split_grant_revoked`.
+- When the grant goes away the owner drops the reassembler and marks the
+  authority revoked. If a partial assembly exists the epoch fails with
+  `split_grant_revoked_during_assembly`. A revoked grant is never reinstalled
+  within the epoch, and grants and partial assemblies never cross epochs.
+- `poll_idle` returns Ok unless a partial assembly is actually pending, so an
+  idle reassembler does not pre-empt the finish diagnostics.
+- The companion bridge (`integration/compat_bridge.rs`) reports a grant only
+  when the host registered a configuration `neoforge:split` channel AND the
+  server's selected setup accepted it, using the registered direction. Default
+  registrations give no grant.
+
+There are four new actual-runtime regressions in `ordered_owner_tests`. They
+run the real `configure_with_profile` against a scripted TCP server:
+`owner_negotiated_split_grant_reassembles_on_the_actual_route`,
+`owner_split_without_negotiated_inbound_grant_refuses_before_effects`,
+`owner_revoked_split_grant_is_dropped_and_never_reused` and
+`owner_split_grant_and_partial_assembly_never_cross_epochs`. One new companion
+contract test is
+`split_grant_follows_the_selected_setup_of_a_handler_backed_registration`
+(isolated companion 18 → 19). check.py gained
+`test_split_authority_is_negotiated_and_revocable`, for 9 structure tests.
+Driver minimums: companion 16 → 17, ordered-owner 33 → 37. Negative checks on
+the worker (integration/local-negative-split-authority.txt) undo each
+mechanism in turn: installation from the grant, the direction check, the
+pre-bridge refusal, revocation and no-reuse. The targeted tests FAIL in every
+case, and the source is restored afterwards. The re-sync just before each
+fragment is defence in depth: no test covers asynchronous revocation between
+receives.
+
+This change is defensive. While the configuration finish refusal stays, no
+explicit-profile connection reaches play, so it is not a joining path and earns
+no points. Still missing for `owner`: play-phase split routing, the outbound
+(serverbound) split grant and emission, play-phase connection-wide accounting
+and generic prepared jobs beyond configuration. Profile-retaining reconnect
+after transfer stays refused.
+**32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
+opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
+schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — awaited asynchronous host completion (hosted validation PASSED; no points)
 
 Continues verified code fbe19c86437cf6650c37c074eb95cfd0f10df159 (hosted run

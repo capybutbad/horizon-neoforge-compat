@@ -437,7 +437,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn configure(
      reader: &mut ConnReader,
      writer: &Arc<Mutex<Option<QueuedWriter>>>,
-@@ -1750,18 +2005,145 @@
+@@ -1750,18 +2005,147 @@
      // The connection's first configuration, not a reconfiguration from play.
      initial: bool,
  ) -> Result<Dynamic, Reason> {
@@ -527,7 +527,9 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +    // Begin BEFORE any Horizon offer or receive dispatch. The owner is the single
 +    // serialization domain for the early path: it tags work with this epoch,
 +    // drives the split idle deadline from the read-timeout path, and resets the
-+    // bridge on drop. Split authority is never granted here (no host inventory).
++    // bridge on drop. Split authority is never injected here: the owner follows
++    // the bridge's negotiated grant and the profile's installed handler (none by
++    // default, so split stays opted out).
 +    let mut owner = match early_profile {
 +        Some(profile) => {
 +            let epoch = ordered_owner::Epoch(NEXT_OWNER_EPOCH.fetch_add(1, Ordering::Relaxed));
@@ -587,7 +589,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              None => Err(Reason::plain("Disconnected")),
          }
      };
-@@ -1793,19 +2175,130 @@
+@@ -1793,19 +2177,130 @@
      };
      // With only engine declarations the client waits for the server's query, so a vanilla
      // server is sent nothing new.
@@ -725,7 +727,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                  server_build = crate::build_mismatch::decode(&p.data);
              }
-@@ -1945,6 +2438,14 @@
+@@ -1945,6 +2440,14 @@
                  let _ = send.send(Event::ServerLinks(p.links));
              }
              cfg::Clientbound::Transfer(p) => {
@@ -740,7 +742,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  let _ = send.send(Event::Transfer {
                      host: p.host,
                      port: p.port,
-@@ -1953,6 +2454,17 @@
+@@ -1953,6 +2456,17 @@
              }
              cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
              cfg::Clientbound::FinishConfiguration(_) => {
@@ -758,7 +760,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
-@@ -1996,6 +2508,11 @@
+@@ -1996,6 +2510,11 @@
                      .map_err(Reason::plain)?;
                  return Ok(registries);
              }
@@ -774,7 +776,7 @@ diff --git a/crates/horizon-client/src/net/early_configuration.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/early_configuration.rs
-@@ -0,0 +1,485 @@
+@@ -0,0 +1,556 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine-owned, explicitly selected configuration endpoint. No global registration,
 +//! Horizon negotiation, play delivery, or implicit permission from channel lists.
@@ -827,10 +829,60 @@ new file mode 100644
 +        let _ = host;
 +    }
 +    fn receive(&mut self, channel: &str, body: &[u8]) -> Result<Vec<Reply>>;
++    /// The CURRENT negotiated configuration-phase grant for `neoforge:split`
++    /// (server-relative direction), backed by this epoch's real selected setup.
++    /// Never inferred from a registration list, packet size or decoding. Must
++    /// return [`SplitGrant::None`] before negotiation and once unregistered,
++    /// revoked or failed. The owner re-reads it after every bridge call.
++    fn split_grant(&self) -> SplitGrant {
++        SplitGrant::None
++    }
 +    /// Must check negotiation, required handlers, tasks, and atomically applied maps.
 +    fn finish(&mut self) -> Result<()>;
 +    /// Discard all epoch state, including staged maps/work. Called on EVERY exit.
 +    fn reset(&mut self);
++}
++
++/// Server-relative direction of a negotiated `neoforge:split` channel grant.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum SplitGrant {
++    #[default]
++    None,
++    Clientbound,
++    Serverbound,
++    Bidirectional,
++}
++impl SplitGrant {
++    /// Whether the grant covers server-to-client fragments, the only direction
++    /// this client reassembles.
++    pub fn inbound(self) -> bool {
++        matches!(self, Self::Clientbound | Self::Bidirectional)
++    }
++}
++
++/// The host's installed inbound split handler. Profiles carry none by default
++/// (split stays opted out); one supplies a fresh bounded reassembler per grant.
++pub trait SplitHandler: Send + Sync {
++    fn reassembler(&self) -> Box<dyn Reassembly>;
++}
++
++/// A bounded inbound split reassembler, supplied by the compatibility layer. One
++/// instance per epoch/direction. `now_ms` is a host monotonic elapsed-millisecond
++/// clock, never wall time. An error is terminal for the epoch.
++pub trait Reassembly: Send {
++    /// Feed one split fragment body. Returns the whole original once the final
++    /// fragment arrives, else `None` for a partial fragment.
++    fn receive(&mut self, body: &[u8], now_ms: u64)
++    -> std::result::Result<Option<Vec<u8>>, String>;
++    /// Drive the absolute idle deadline even when no packet arrives.
++    fn check_deadline(&mut self, now_ms: u64) -> std::result::Result<(), String>;
++    /// Drop partial state. Called on terminal teardown.
++    fn close(&mut self);
++    /// Whether a partial assembly is held. Conservative default: assume one, so
++    /// revoking the grant mid-epoch is terminal.
++    fn pending(&self) -> bool {
++        true
++    }
 +}
 +
 +/// One configuration epoch's asynchronous host/main-thread completion sink. The
@@ -968,6 +1020,9 @@ new file mode 100644
 +    factory: Arc<dyn Factory>,
 +    pub(crate) limits: ConfigurationLimits,
 +    pub(crate) connection: ConnectionLimits,
++    /// Opt-in inbound split handler; `None` (the default) keeps split disabled
++    /// even when a bridge reports a negotiated grant.
++    split: Option<Arc<dyn SplitHandler>>,
 +}
 +/// Cumulative decoded ingress + encoded egress, including ordinary traffic.
 +/// Pending retained allocations remain independently bounded by the real writer
@@ -1052,6 +1107,7 @@ new file mode 100644
 +            factory,
 +            limits: ConfigurationLimits::default(),
 +            connection: ConnectionLimits::default(),
++            split: None,
 +        })
 +    }
 +    /// Tighten the local connection-wide policy. Like the epoch policy these are
@@ -1113,6 +1169,16 @@ new file mode 100644
 +            lifetime,
 +        };
 +        Ok(self)
++    }
++    /// Install the host's inbound split handler. This alone authorizes nothing:
++    /// a reassembler exists only while the epoch's bridge reports a negotiated
++    /// clientbound grant. Without it every split fragment refuses.
++    pub fn with_split_handler(mut self, handler: Arc<dyn SplitHandler>) -> Self {
++        self.split = Some(handler);
++        self
++    }
++    pub(crate) fn split_handler(&self) -> Option<Arc<dyn SplitHandler>> {
++        self.split.clone()
 +    }
 +    pub(crate) fn begin(&self) -> Result<Endpoint<'_>> {
 +        let mut bridge = self.factory.create(self.pack_sha256)?;
@@ -1209,6 +1275,13 @@ new file mode 100644
 +            }
 +        }
 +        Ok(())
++    }
++    /// The bridge's current negotiated split grant; none once the epoch failed.
++    pub(crate) fn split_grant(&self) -> SplitGrant {
++        if self.failed {
++            return SplitGrant::None;
++        }
++        self.bridge.split_grant()
 +    }
 +    pub(crate) fn host_ready(&self) -> bool {
 +        self.host.ready()
@@ -1748,7 +1821,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner.rs b/crates/horizon-cli
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner.rs
-@@ -0,0 +1,513 @@
+@@ -0,0 +1,593 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Partial ordered early-configuration owner, not a connection-wide actor.
 +//!
@@ -1767,10 +1840,17 @@ new file mode 100644
 +//! the epoch's admission fence and budget, and the finish barrier refuses while
 +//! any ticket is outstanding. Stale, abandoned and failed work is terminal.
 +//!
-+//! Production installs no split reassembler: only a genuine future negotiated
-+//! grant plus installed host handlers could authorize one. The companion uses
-+//! the bounded reassembler in selected tests, not in the default runtime route.
-+//! Reconstructed originals use the actual protocol-767 decoder exactly once.
++//! Split authority is negotiated, never inferred: a reassembler exists only
++//! while the epoch's bridge reports a clientbound/bidirectional
++//! `neoforge:split` grant AND the profile carries an installed host
++//! [`SplitHandler`](super::early_configuration::SplitHandler) (none by default,
++//! so split stays opted out). The owner re-reads the grant after every bridge
++//! call and before every fragment. Fragments without a grant, with only a
++//! serverbound grant, or without an installed handler refuse before any bridge
++//! effect. A revoked grant drops the reassembler for the rest of the epoch (a
++//! partial assembly is terminal) and is never re-installed; a successor epoch
++//! starts ungranted. Reconstructed originals use the actual protocol-767
++//! decoder exactly once.
 +//!
 +//! One [`ExplicitConnection`] carries the connection-wide [`ConnectionLedger`]
 +//! through login and every configuration epoch of that connection, so play
@@ -1786,24 +1866,27 @@ new file mode 100644
 +
 +use horizon_protocol::{Error, connection::ConfigurationFence};
 +
-+use super::early_configuration::{ConnectionLimits, Endpoint, Profile, Reply};
++use super::early_configuration::{ConnectionLimits, Endpoint, Profile, Reply, SplitHandler};
 +
 +/// The registered split transport channel. A local constant so the engine patch
 +/// stays dependency-free; the compatibility crate uses the same literal.
 +pub(crate) const SPLIT_CHANNEL: &str = "neoforge:split";
 +
-+/// A bounded inbound split reassembler, supplied by the compatibility layer. One
-+/// instance per epoch/direction. `now_ms` is a host monotonic elapsed-millisecond
-+/// clock, never wall time. An error is terminal for the epoch.
-+pub trait Reassembly: Send {
-+    /// Feed one split fragment body. Returns the whole original once the final
-+    /// fragment arrives, else `None` for a partial fragment.
-+    fn receive(&mut self, body: &[u8], now_ms: u64)
-+    -> std::result::Result<Option<Vec<u8>>, String>;
-+    /// Drive the absolute idle deadline even when no packet arrives.
-+    fn check_deadline(&mut self, now_ms: u64) -> std::result::Result<(), String>;
-+    /// Drop partial state. Called on terminal teardown.
-+    fn close(&mut self);
++/// The bounded inbound split reassembler trait (defined beside the profile so
++/// the endpoint compiles standalone).
++pub use super::early_configuration::Reassembly;
++
++/// Where this epoch's inbound split authority stands.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum SplitAuthority {
++    /// No usable grant yet (none negotiated, wrong direction or no handler).
++    Ungranted,
++    /// Selected owner-direct tests only: a reassembler supplied at creation.
++    Injected,
++    /// The bridge's negotiated clientbound grant plus the installed handler.
++    Granted,
++    /// The grant was withdrawn; split stays refused for the rest of the epoch.
++    Revoked,
 +}
 +
 +/// The owner's monotonic epoch tag. A fresh value is minted for each
@@ -1831,6 +1914,9 @@ new file mode 100644
 +    epoch: Epoch,
 +    endpoint: Option<Endpoint<'a>>,
 +    reassembly: Option<Box<dyn Reassembly>>,
++    /// The host's installed split handler, from the profile; `None` by default.
++    split: Option<std::sync::Arc<dyn SplitHandler>>,
++    split_authority: SplitAuthority,
 +    /// The adapter incarnation this epoch began in, once bound by the runtime.
 +    /// Loader work and reply admission are valid only while it stays current.
 +    fence: Option<ConfigurationFence>,
@@ -1841,8 +1927,9 @@ new file mode 100644
 +}
 +
 +impl<'a> OrderedOwner<'a> {
-+    /// Begin a new epoch. `reassembly` is `Some` only from a genuine negotiated
-+    /// split grant; production passes `None`.
++    /// Begin a new epoch. Production passes `None`: authority then comes only
++    /// from the bridge's negotiated grant plus the profile's installed handler.
++    /// `Some` injects a reassembler for selected owner-direct tests.
 +    pub(crate) fn new(
 +        epoch: Epoch,
 +        profile: &'a Profile,
@@ -1855,7 +1942,13 @@ new file mode 100644
 +                    Error::new(format!("configuration/bootstrap: {failure:?}"))
 +                })?,
 +            ),
++            split_authority: if reassembly.is_some() {
++                SplitAuthority::Injected
++            } else {
++                SplitAuthority::Ungranted
++            },
 +            reassembly,
++            split: profile.split_handler(),
 +            fence: None,
 +            base: Instant::now(),
 +            terminated: false,
@@ -1934,7 +2027,27 @@ new file mode 100644
 +        self.check_fence()?;
 +        // Ordinary traffic cannot postpone the absolute assembly deadline.
 +        self.poll_idle()?;
-+        if channel == SPLIT_CHANNEL && self.reassembly.is_some() {
++        if channel == SPLIT_CHANNEL {
++            // Re-read the grant first: a revocation since the last bridge call
++            // must not leave a usable cached reassembler.
++            self.sync_split_grant()?;
++            if self.reassembly.is_none() {
++                let why = match self.split_authority {
++                    SplitAuthority::Revoked => "split_grant_revoked",
++                    _ if self
++                        .endpoint
++                        .as_ref()
++                        .expect("live endpoint")
++                        .split_grant()
++                        .inbound() =>
++                    {
++                        "split_handler_not_installed"
++                    }
++                    _ => "split_not_negotiated",
++                };
++                // Refused before the bridge or any reassembler observes it.
++                return Err(self.fail(Error::new(why)));
++            }
 +            let now = self.now_ms();
 +            let reassembler = self.reassembly.as_mut().expect("checked");
 +            let assembled = reassembler.receive(body, now);
@@ -1949,9 +2062,42 @@ new file mode 100644
 +            .as_mut()
 +            .expect("live endpoint")
 +            .receive(channel, body);
-+        result
-+            .map(Step::Replies)
-+            .map_err(|error| self.fail(Error::new(format!("{:?}", error.0))))
++        let replies = result.map_err(|error| self.fail(Error::new(format!("{:?}", error.0))))?;
++        self.sync_split_grant()?;
++        Ok(Step::Replies(replies))
++    }
++
++    /// Follow the bridge's negotiated split grant. Installs the handler's fresh
++    /// reassembler once a clientbound grant first appears; a withdrawn grant
++    /// removes it for the rest of the epoch (terminal if an assembly is
++    /// partial). Never re-installs after revocation.
++    fn sync_split_grant(&mut self) -> horizon_protocol::Result<()> {
++        let inbound = self
++            .endpoint
++            .as_ref()
++            .expect("live endpoint")
++            .split_grant()
++            .inbound();
++        match (self.split_authority, inbound) {
++            (SplitAuthority::Ungranted, true) => {
++                if let Some(handler) = &self.split {
++                    self.reassembly = Some(handler.reassembler());
++                    self.split_authority = SplitAuthority::Granted;
++                }
++            }
++            (SplitAuthority::Granted, false) => {
++                self.split_authority = SplitAuthority::Revoked;
++                if let Some(mut reassembler) = self.reassembly.take() {
++                    let partial = reassembler.pending();
++                    reassembler.close();
++                    if partial {
++                        return Err(self.fail(Error::new("split_grant_revoked_during_assembly")));
++                    }
++                }
++            }
++            _ => {}
++        }
++        Ok(())
 +    }
 +
 +    /// Dispatch the inner custom payload of a reconstructed original the caller
@@ -1970,7 +2116,9 @@ new file mode 100644
 +            .as_mut()
 +            .expect("live endpoint")
 +            .receive(channel, body);
-+        result.map_err(|error| self.fail(Error::new(format!("{:?}", error.0))))
++        let replies = result.map_err(|error| self.fail(Error::new(format!("{:?}", error.0))))?;
++        self.sync_split_grant()?;
++        Ok(replies)
 +    }
 +
 +    /// Drive the idle deadline for a partial split assembly. The caller invokes
@@ -1986,8 +2134,13 @@ new file mode 100644
 +        // packets queued ahead of that finish are still being read; Loader work
 +        // and reply admission refuse in that window, but an idle poll must not
 +        // preempt the finish refusal's diagnostic. A partial assembly from an
-+        // ended incarnation is stale and terminal.
-+        if self.reassembly.is_none() {
++        // ended incarnation is stale and terminal. An installed reassembler
++        // with no partial assembly likewise has nothing to expire.
++        if !self
++            .reassembly
++            .as_ref()
++            .is_some_and(|reassembler| reassembler.pending())
++        {
 +            return Ok(());
 +        }
 +        self.check_fence()?;
@@ -2266,7 +2419,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,1957 @@
+@@ -0,0 +1,2236 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -2517,6 +2670,9 @@ new file mode 100644
 +        fn close(&mut self) {
 +            self.0.close();
 +        }
++        fn pending(&self) -> bool {
++            self.0.pending()
++        }
 +    }
 +
 +    fn configured_pair() -> (Connection, Connection) {
@@ -2661,6 +2817,255 @@ new file mode 100644
 +            splitter.encode(&[7, 0]).unwrap(),
 +            OutboundPacket::Unsplit(_)
 +        ));
++    }
++
++    /// The host's installed split handler: a fresh real compatibility
++    /// reassembler for each negotiated grant.
++    struct CompatSplit;
++    impl early_configuration::SplitHandler for CompatSplit {
++        fn reassembler(&self) -> Box<dyn ordered_owner::Reassembly> {
++            Box::new(CompatReassembly(Reassembler::new()))
++        }
++    }
++
++    /// `neoforge:grant [g]` stands in for the epoch's negotiated setup: it sets
++    /// the bridge's split grant (0 none, 1 clientbound, 2 serverbound, 3
++    /// bidirectional) and acknowledges. `c:version [1,1]` is answered.
++    fn grant_script(grant: &GrantCell) -> HostScript {
++        let grant = grant.clone();
++        Arc::new(move |channel, body, _| match (channel, body) {
++            ("neoforge:grant", [g]) => {
++                *grant.lock().unwrap() = match g {
++                    1 => early_configuration::SplitGrant::Clientbound,
++                    2 => early_configuration::SplitGrant::Serverbound,
++                    3 => early_configuration::SplitGrant::Bidirectional,
++                    _ => early_configuration::SplitGrant::None,
++                };
++                Ok(vec![host_reply("neoforge:grant", &[*g])])
++            }
++            ("c:version", [1, 1]) => Ok(vec![host_reply("c:version", &[1, 1])]),
++            _ => Err(Failure("unsupported_test_task")),
++        })
++    }
++
++    fn set_grant(peer: &mut Connection, g: u8) {
++        peer.send(&wire_payload("neoforge:grant", vec![g])).unwrap();
++        expect_custom(peer, "neoforge:grant", &[g]);
++    }
++
++    /// The c:version original as a 1.21.1 server frames it, split in two.
++    fn version_fragments() -> (Vec<u8>, Vec<u8>) {
++        let original = wire_as_v1_21_1(&cfg::Clientbound::CustomPayload(cfg::CustomPayload {
++            channel: "c:version".into(),
++            data: vec![1, 1],
++        }));
++        (
++            wire_payload(ordered_owner::SPLIT_CHANNEL, fragment(1, &original[..1])),
++            wire_payload(ordered_owner::SPLIT_CHANNEL, fragment(2, &original[1..])),
++        )
++    }
++
++    fn bridge_saw_split(observed: &Observed) -> bool {
++        observed
++            .received
++            .lock()
++            .unwrap()
++            .iter()
++            .any(|(channel, _)| channel == ordered_owner::SPLIT_CHANNEL)
++    }
++
++    /// Actual route: a negotiated clientbound (or bidirectional) grant plus the
++    /// installed handler lets the real configure loop reassemble a split
++    /// original, decode it once and dispatch its inner payload.
++    #[test]
++    fn owner_negotiated_split_grant_reassembles_on_the_actual_route() {
++        for g in [1, 3] {
++            let grant = GrantCell::default();
++            let (error, (), observed) = run_scripted_case(
++                grant_script(&grant),
++                Some(grant.clone()),
++                Some(Arc::new(CompatSplit)),
++                Duration::from_secs(10),
++                |peer| {
++                    set_grant(peer, g);
++                    let (first, last) = version_fragments();
++                    peer.send(&first).unwrap();
++                    peer.send(&last).unwrap();
++                    expect_custom(peer, "c:version", &[1, 1]);
++                    peer.send(&wire_as_v1_21_1(&cfg::Clientbound::FinishConfiguration(
++                        Empty,
++                    )))
++                    .unwrap();
++                    assert!(peer.recv().is_err(), "no finish acknowledgement");
++                },
++            );
++            assert!(error.contains("required_tasks_pending"), "{g}: {error}");
++            assert!(
++                !bridge_saw_split(&observed),
++                "{g}: fragments never reach the bridge"
++            );
++            let received = observed.received.lock().unwrap();
++            assert_eq!(
++                received.len(),
++                2,
++                "{g}: grant + the inner payload exactly once"
++            );
++            assert_eq!(received[1], ("c:version".to_string(), vec![1, 1]));
++        }
++    }
++
++    /// No negotiated grant, a serverbound-only grant, or a grant without an
++    /// installed host handler (the default profile) refuses the first fragment
++    /// before any bridge or reassembler effect.
++    #[test]
++    fn owner_split_without_negotiated_inbound_grant_refuses_before_effects() {
++        for (case, g, installed, expected) in [
++            ("ungranted", None, true, "split_not_negotiated"),
++            ("serverbound", Some(2), true, "split_not_negotiated"),
++            ("no_handler", Some(1), false, "split_handler_not_installed"),
++        ] {
++            let grant = GrantCell::default();
++            let split: Option<Arc<dyn early_configuration::SplitHandler>> =
++                installed.then(|| Arc::new(CompatSplit) as _);
++            let (error, (), observed) = run_scripted_case(
++                grant_script(&grant),
++                Some(grant.clone()),
++                split,
++                Duration::from_secs(10),
++                |peer| {
++                    if let Some(g) = g {
++                        set_grant(peer, g);
++                    }
++                    let (first, last) = version_fragments();
++                    peer.send(&first).unwrap();
++                    let _ = peer.send(&last);
++                    assert!(peer.recv().is_err(), "{case}: nothing emitted");
++                },
++            );
++            assert!(
++                error.contains(ordered_owner::SPLIT_CHANNEL) && error.contains(expected),
++                "{case}: {error}"
++            );
++            assert!(!bridge_saw_split(&observed), "{case}");
++            assert_eq!(
++                observed.received.lock().unwrap().len(),
++                usize::from(g.is_some()),
++                "{case}: no inner dispatch"
++            );
++        }
++    }
++
++    /// Unregister/revoke leaves no usable cached grant: a partial assembly is
++    /// terminal (the revoking batch is not emitted), and an idle revocation
++    /// keeps split refused even if the bridge later re-grants in the same epoch.
++    #[test]
++    fn owner_revoked_split_grant_is_dropped_and_never_reused() {
++        let grant = GrantCell::default();
++        let (error, (), observed) = run_scripted_case(
++            grant_script(&grant),
++            Some(grant.clone()),
++            Some(Arc::new(CompatSplit)),
++            Duration::from_secs(10),
++            |peer| {
++                set_grant(peer, 1);
++                let (first, _) = version_fragments();
++                peer.send(&first).unwrap();
++                peer.send(&wire_payload("neoforge:grant", vec![0])).unwrap();
++                assert!(peer.recv().is_err(), "the revoking batch is not emitted");
++            },
++        );
++        assert!(
++            error.contains("split_grant_revoked_during_assembly"),
++            "{error}"
++        );
++        assert!(!bridge_saw_split(&observed));
++
++        let grant = GrantCell::default();
++        let (error, (), observed) = run_scripted_case(
++            grant_script(&grant),
++            Some(grant.clone()),
++            Some(Arc::new(CompatSplit)),
++            Duration::from_secs(10),
++            |peer| {
++                set_grant(peer, 1);
++                set_grant(peer, 0);
++                set_grant(peer, 1);
++                let (first, last) = version_fragments();
++                peer.send(&first).unwrap();
++                let _ = peer.send(&last);
++                assert!(peer.recv().is_err(), "split stays refused after revocation");
++            },
++        );
++        assert!(error.contains("split_grant_revoked"), "{error}");
++        assert!(!error.contains("during_assembly"), "{error}");
++        assert!(!bridge_saw_split(&observed));
++    }
++
++    /// A grant and its partial assembly belong to one epoch: a successor owner
++    /// from the same profile starts with a fresh reassembler (here re-granted by
++    /// its own bridge), so a predecessor's partial original can never complete.
++    #[test]
++    fn owner_split_grant_and_partial_assembly_never_cross_epochs() {
++        let (_client, _server) = configured_pair();
++        let observed = Arc::new(Observed::default());
++        let grant = GrantCell::default();
++        let profile = Profile::neoforge(
++            "1.21.1",
++            767,
++            "21.1.248",
++            [7; 32],
++            vec![],
++            Arc::new(ScriptedFactory(
++                observed.clone(),
++                grant_script(&grant),
++                Some(grant.clone()),
++            )),
++        )
++        .unwrap()
++        .with_split_handler(Arc::new(CompatSplit));
++        let original = cfg::Clientbound::CustomPayload(cfg::CustomPayload {
++            channel: "c:version".into(),
++            data: vec![1, 1],
++        })
++        .encode();
++
++        let mut first =
++            ordered_owner::OrderedOwner::new(ordered_owner::Epoch(1), &profile, None).unwrap();
++        // Before negotiation, even with the handler installed, split refuses.
++        let mut ungranted =
++            ordered_owner::OrderedOwner::new(ordered_owner::Epoch(0), &profile, None).unwrap();
++        assert!(
++            ungranted
++                .receive(ordered_owner::SPLIT_CHANNEL, &fragment(1, &original[..1]))
++                .is_err()
++        );
++        drop(ungranted);
++        assert!(matches!(
++            first.receive("neoforge:grant", &[1]).unwrap(),
++            ordered_owner::Step::Replies(_)
++        ));
++        assert!(matches!(
++            first
++                .receive(ordered_owner::SPLIT_CHANNEL, &fragment(1, &original[..1]))
++                .unwrap(),
++            ordered_owner::Step::Partial
++        ));
++        drop(first);
++
++        let mut second =
++            ordered_owner::OrderedOwner::new(ordered_owner::Epoch(2), &profile, None).unwrap();
++        assert!(matches!(
++            second.receive("neoforge:grant", &[1]).unwrap(),
++            ordered_owner::Step::Replies(_)
++        ));
++        let error = second
++            .receive(ordered_owner::SPLIT_CHANNEL, &fragment(2, &original[1..]))
++            .err()
++            .expect("the predecessor's partial assembly does not carry over");
++        assert!(error.to_string().contains("ordering"), "{error}");
++        assert!(second.is_terminated());
++        assert_eq!(observed.starts.load(Ordering::Relaxed), 3);
++        assert_eq!(observed.resets.load(Ordering::Relaxed), 3);
 +    }
 +}
 +
@@ -3915,7 +4320,10 @@ new file mode 100644
 +    observed: Arc<Observed>,
 +    script: HostScript,
 +    host: Option<early_configuration::HostCompletions>,
++    grant: Option<GrantCell>,
 +}
++/// The scripted bridge's current negotiated `neoforge:split` grant.
++type GrantCell = Arc<Mutex<early_configuration::SplitGrant>>;
 +impl Bridge for ScriptedHost {
 +    fn bind_host(&mut self, host: early_configuration::HostCompletions) {
 +        assert!(self.host.is_none(), "one sink per epoch, bound once");
@@ -3930,6 +4338,13 @@ new file mode 100644
 +        let host = self.host.as_ref().expect("sink bound before any payload");
 +        (self.script)(channel, body, host)
 +    }
++    fn split_grant(&self) -> early_configuration::SplitGrant {
++        self.grant
++            .as_ref()
++            .map_or(early_configuration::SplitGrant::None, |grant| {
++                *grant.lock().unwrap()
++            })
++    }
 +    fn finish(&mut self) -> early_configuration::Result<()> {
 +        Err(Failure("required_tasks_pending"))
 +    }
@@ -3937,7 +4352,7 @@ new file mode 100644
 +        self.observed.resets.fetch_add(1, Ordering::Relaxed);
 +    }
 +}
-+struct ScriptedFactory(Arc<Observed>, HostScript);
++struct ScriptedFactory(Arc<Observed>, HostScript, Option<GrantCell>);
 +impl Factory for ScriptedFactory {
 +    fn create(&self, _: [u8; 32]) -> early_configuration::Result<Box<dyn Bridge>> {
 +        self.0.starts.fetch_add(1, Ordering::Relaxed);
@@ -3945,6 +4360,7 @@ new file mode 100644
 +            observed: self.0.clone(),
 +            script: self.1.clone(),
 +            host: None,
++            grant: self.2.clone(),
 +        }))
 +    }
 +}
@@ -3984,6 +4400,18 @@ new file mode 100644
 +    lifetime: Duration,
 +    peer: impl FnOnce(&mut Connection) -> R,
 +) -> (String, R, Arc<Observed>) {
++    run_scripted_case(script, None, None, lifetime, peer)
++}
++
++/// [`run_host_case`] with the scripted bridge's split grant and, optionally, an
++/// installed host split handler on the profile (none = the default opt-out).
++fn run_scripted_case<R>(
++    script: HostScript,
++    grant: Option<GrantCell>,
++    split: Option<Arc<dyn early_configuration::SplitHandler>>,
++    lifetime: Duration,
++    peer: impl FnOnce(&mut Connection) -> R,
++) -> (String, R, Arc<Observed>) {
 +    use horizon_world::native_load_context::DataLoadOrigin;
 +    let root = std::env::temp_dir().join(format!("horizon-owner-host-{}", next_serial()));
 +    std::fs::create_dir_all(&root).unwrap();
@@ -3995,11 +4423,15 @@ new file mode 100644
 +        "21.1.248",
 +        [7; 32],
 +        vec![],
-+        Arc::new(ScriptedFactory(observed.clone(), script)),
++        Arc::new(ScriptedFactory(observed.clone(), script, grant)),
 +    )
 +    .unwrap()
 +    .with_configuration_limits(16_384, 64 * 1_048_576, lifetime)
 +    .unwrap();
++    let profile = match split {
++        Some(handler) => profile.with_split_handler(handler),
++        None => profile,
++    };
 +    let payloads =
 +        crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
 +    let (client, mut peer_conn) = ordered_configured_pair();
