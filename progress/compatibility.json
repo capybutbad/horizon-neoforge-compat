@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "rubric_version": 1,
-  "updated": "2026-11-28",
+  "updated": "2026-11-29",
   "baseline": {
     "minecraft": "1.21.1",
     "protocol": 767,
@@ -9,9 +9,9 @@
     "horizon": "ae632edf48f6cae3ba52a5c81523ec712488c9cc"
   },
   "last_engine_validation": {
-    "tested_sha": "d0c05270057bc69da8082a229dc265f5d4929bdf",
-    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46161098482",
-    "retained_evidence": "integration/hosted-46161098482-full-check.txt"
+    "tested_sha": "c45155f7f0cb0614be111191926bb6904ee9b5f3",
+    "run_url": "https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46210216727",
+    "retained_evidence": "integration/hosted-46210216727-full-check.txt"
   },
   "sections": [
     {
@@ -150,9 +150,22 @@
           "id": "diagnostics",
           "title": "Safe actionable failure diagnostics",
           "weight": 2,
-          "status": "in_progress",
+          "status": "complete",
           "acceptance": "Decode and safely expose bounded Component/NBT failure semantics with phase/channel context; raw NBT alone is insufficient.",
-          "evidence": [],
+          "evidence": [
+            {
+              "path": "integration/hosted-46210216727-core.txt",
+              "checkpoint_sha": "c45155f7f0cb0614be111191926bb6904ee9b5f3"
+            },
+            {
+              "path": "src/component.rs",
+              "checkpoint_sha": "c45155f7f0cb0614be111191926bb6904ee9b5f3"
+            },
+            {
+              "path": "tests/component.rs",
+              "checkpoint_sha": "c45155f7f0cb0614be111191926bb6904ee9b5f3"
+            }
+          ],
           "depends_on": []
         },
         {

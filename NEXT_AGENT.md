@@ -1,3 +1,33 @@
+# Diagnostics increment PASSED its own hosted run — `diagnostics` credited
+
+Continues verified remote HEAD c45155f7f0cb0614be111191926bb6904ee9b5f3 without
+replacing newer work. The bounded, non-rendering Component-semantics decoder for
+setup-failure NBT plus the explicit phase/channel `DiagnosticContext` now has its
+OWN exact-source hosted validation:
+
+- Run 46210216727 ("Pinned Horizon full integration") PASSED at exact source
+  c45155f7f0cb0614be111191926bb6904ee9b5f3 (Horizon pin
+  ae632edf48f6cae3ba52a5c81523ec712488c9cc). Artifact ZIP SHA-256 equals GitHub's
+  recorded digest b24d894477b3d6b48de37c9668645b0f3679f0e41af0aee78448f0888923031d.
+  Retained integration/hosted-46210216727-{companion-isolated,core,full-check,
+  full-driver,patch,scope}.txt.
+- Counted results: 16 companion / 10 early configuration / 17 ordered-owner /
+  23 protocol-framing / 81 network-filter passed (3 ignored); 182 core tests EACH
+  debug AND release including the 10 new tests/component.rs regressions and 37
+  split tests; isolated companion 18; strict Clippy/fmt/warning-denied docs,
+  full-driver and patch/reverse stanzas passed.
+
+On that basis the `diagnostics` rubric task moves to **complete** (weight 2):
+30/100 → **32/100**. This is NOT full owner completion and removes NO finish gate.
+Dispatch, generic prepared jobs/queues, negotiated split grants, connection-wide
+resource policy, async host completion and profile-safe reconnect still need
+proof. Both finish refusals and default split/flag opt-outs remain.
+**32/100; CANNOT JOIN.** Next runtime gate is still `owner`
+(docs/ordered-connection-owner.md). No mod rewrites, live tests, merge, force-push,
+visibility or schedule changes.
+
+--- Prior checkpoint follows ---
+
 # Diagnostics increment — bounded Component semantics (local checks pass; hosted validation PENDING)
 
 Continues verified remote HEAD 700a092c96ee9ff293833f7c2d21562263ad9b54 without

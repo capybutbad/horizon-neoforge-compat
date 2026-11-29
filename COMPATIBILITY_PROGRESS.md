@@ -1,10 +1,10 @@
 # Compatibility layer completion tracker
 
-**Evidence-backed checklist completion: 30% (30/100 points).**
+**Evidence-backed checklist completion: 32% (32/100 points).**
 
 **Ready to begin individual mod rewrites: NO.**
 
-Updated: 2026-11-28. Rubric: v1.
+Updated: 2026-11-29. Rubric: v1.
 
 ## What this percentage means
 
@@ -17,9 +17,9 @@ Updated: 2026-11-28. Rubric: v1.
 
 ## Latest executed engine checkpoint
 
-- Tested source SHA: `d0c05270057bc69da8082a229dc265f5d4929bdf`; distinct from newer tracking/docs commits.
-- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46161098482); [retained selected-engine evidence](integration/hosted-46161098482-full-check.txt).
-- 172 core tests EACH debug/release, including 37 split tests; 16 companion / 9 early / 14 protocol / 81 network-filter passed, 3 ignored. Selected suites only; overlapping isolated tests are not additional coverage.
+- Tested source SHA: `c45155f7f0cb0614be111191926bb6904ee9b5f3`; distinct from newer tracking/docs commits.
+- [Successful hosted run](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46210216727); [retained selected-engine evidence](integration/hosted-46210216727-full-check.txt).
+- 182 core tests EACH debug/release, including 37 split tests; 16 companion / 10 early / 17 ordered-owner / 23 protocol / 81 network-filter passed, 3 ignored. Selected suites only; overlapping isolated tests are not additional coverage.
 - **Current runtime: CANNOT JOIN.** Production split routing, complete tasks, real semantic content publication, launcher/UI and live interoperability remain unproven. Default split/feature-flag opt-ins remain disabled; both finish refusals remain.
 
 ## Milestone percentages
@@ -27,7 +27,7 @@ Updated: 2026-11-28. Rubric: v1.
 | Milestone | Earned / allocated points | Completion |
 | --- | ---: | ---: |
 | Exact baseline and reproducibility | 6 / 6 | 100.0% |
-| Negotiation, routing and diagnostics | 8 / 12 | 66.7% |
+| Negotiation, routing and diagnostics | 10 / 12 | 83.3% |
 | Ordered production transport and split support | 6 / 20 | 30.0% |
 | Required configuration tasks and host behavior | 2 / 16 | 12.5% |
 | Atomic bidirectional semantic content compatibility | 2 / 24 | 8.3% |
@@ -54,7 +54,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 | `codecs` — Bounded query/setup and common codecs | 3 | complete | Bounded common/query/setup codecs and negative/truncation regressions pass. Evidence: [integration/hosted-46087704109-core.txt](integration/hosted-46087704109-core.txt) (checkpoint `fb0294b`); [docs/WIRE.md](docs/WIRE.md) (checkpoint `fb0294b`) |
 | `java-query` — Independent Java query/setup comparison | 3 | complete | Actual pinned Java/Rust query/setup comparison executes; policy differences are documented. Does NOT cover split transport. Prerequisites: `codecs`. Evidence: [tests/reference/results.json](tests/reference/results.json) (checkpoint `fb0294b`); [tests/reference/validation.txt](tests/reference/validation.txt) (checkpoint `fb0294b`) |
 | `selection` — Handler-backed selection and fail-closed Loader | 2 | complete | Exact phase/version/direction selection, ordering, epoch cleanup and finish refusal are tested. Prerequisites: `codecs`. Evidence: [integration/hosted-46087704109-core.txt](integration/hosted-46087704109-core.txt) (checkpoint `fb0294b`); [tests/loader.rs](tests/loader.rs) (checkpoint `fb0294b`); [tests/negotiation.rs](tests/negotiation.rs) (checkpoint `fb0294b`) |
-| `diagnostics` — Safe actionable failure diagnostics | 2 | in progress | Decode and safely expose bounded Component/NBT failure semantics with phase/channel context; raw NBT alone is insufficient. No completion evidence yet. |
+| `diagnostics` — Safe actionable failure diagnostics | 2 | complete | Decode and safely expose bounded Component/NBT failure semantics with phase/channel context; raw NBT alone is insufficient. Evidence: [integration/hosted-46210216727-core.txt](integration/hosted-46210216727-core.txt) (checkpoint `c45155f`); [src/component.rs](src/component.rs) (checkpoint `c45155f`); [tests/component.rs](tests/component.rs) (checkpoint `c45155f`) |
 | `routing` — Complete required payload routing inventory | 2 | in progress | Audit every baseline required payload/task and both directions; registration never supplies authority; unsupported required behavior terminates. No completion evidence yet. |
 
 ### Ordered production transport and split support
@@ -133,6 +133,8 @@ Implement `owner` first. See [ordered connection acceptance plan](docs/ordered-c
 5. Before reporting 100%, review ALL acceptance criteria and final exact-source runtime/live evidence. This file never grants Loader authority or toggles a finish gate.
 
 ## Change ledger
+
+- 2026-11-29, rubric v1: `diagnostics` moves to complete on its own exact-source hosted run 46210216727 (`c45155f7f0cb0614be111191926bb6904ee9b5f3`, artifact digest verified against GitHub): a bounded, non-rendering Component decoder for the already-bounded setup-failure NBT plus an explicit phase/channel diagnostic context, with 10 regressions passing in debug AND release. **30% → 32% complete.** No scope, weight or prerequisite change and no finish gate removed; runtime still CANNOT JOIN. Do not substitute run46201054442 or older evidence.
 
 - 2026-11-28, rubric v1: initial 100-point baseline, **30% complete**. Credits existing exact-version codec/infrastructure and selected hosted engine evidence only. New tracker/owner plan adds **0 compatibility points**. No new protocol implementation or live execution is claimed.
 
