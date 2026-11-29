@@ -4,8 +4,9 @@
 //! Consumers must treat every field as untrusted; do not execute click/hover
 //! events, resolve selectors/NBT, fetch URLs, or interpolate into markup/logs.
 use crate::{
-    codec::{Id, Reader},
-    modded::MAX_FAILURE_REASONS,
+    codec::{Id, Phase, Reader},
+    component::Component,
+    modded::{self, MAX_FAILURE_REASONS},
     Error, Result,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,20 +57,74 @@ pub enum NbtData {
     LongArray(Vec<i64>),
 }
 
+/// Where a setup-failure diagnostic was observed: the protocol phase and the
+/// exact channel. A failure payload is only ever valid on the failure channel
+/// during configuration, so that is the default the loader constructs; carrying
+/// it explicitly keeps diagnostics actionable without inventing success.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticContext {
+    phase: Phase,
+    channel: Id,
+}
+impl DiagnosticContext {
+    /// The phase/channel of a modded setup failure.
+    pub fn failure(channel: Id) -> Self {
+        Self {
+            phase: Phase::Configuration,
+            channel,
+        }
+    }
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+    pub fn channel(&self) -> &Id {
+        &self.channel
+    }
+}
+impl Default for DiagnosticContext {
+    fn default() -> Self {
+        Self::failure(Id::parse(modded::FAILURE_CHANNEL).expect("static failure channel"))
+    }
+}
+
 /// Structurally decoded failure data, NOT semantically validated Components.
 /// The original complete body is retained for exact forensic roundtrips (even
 /// map ordering, shorthand IDs and nonminimal VarInts); there is no send API.
+/// `components` holds only the reasons that additionally decode as bounded
+/// Component semantics; a reason that is valid NBT data but not a valid
+/// Component stays available via [`SetupFailure::reasons`] and is absent here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupFailure {
     reasons: BTreeMap<Id, NbtData>,
+    components: BTreeMap<Id, Component>,
+    context: DiagnosticContext,
     original_body: Vec<u8>,
 }
 impl SetupFailure {
     pub fn reasons(&self) -> &BTreeMap<Id, NbtData> {
         &self.reasons
     }
+    /// Reason values that decode as bounded Component semantics. Raw, lossless
+    /// NBT for every reason remains in [`SetupFailure::reasons`].
+    pub fn components(&self) -> &BTreeMap<Id, Component> {
+        &self.components
+    }
+    /// The decoded Component for one reason, if that reason is a valid Component.
+    pub fn component(&self, id: &Id) -> Option<&Component> {
+        self.components.get(id)
+    }
+    /// Phase/channel context of this failure for diagnostics.
+    pub fn context(&self) -> &DiagnosticContext {
+        &self.context
+    }
     pub fn original_body(&self) -> &[u8] {
         &self.original_body
+    }
+    /// Overrides the observed phase/channel context. The loader records the exact
+    /// channel a failure arrived on instead of relying on the default.
+    pub(crate) fn with_context(mut self, context: DiagnosticContext) -> Self {
+        self.context = context;
+        self
     }
     /// Whole custom-payload body, without packet framing or channel ID.
     /// Rejects invalid NBT, duplicate map/compound keys and non-Component root
@@ -80,6 +135,7 @@ impl SetupFailure {
         let count = r.count(MAX_FAILURE_REASONS)?;
         let mut budget = Budget::default();
         let mut reasons = BTreeMap::new();
+        let mut components = BTreeMap::new();
         for _ in 0..count {
             let id = r.id()?;
             if reasons.contains_key(&id) {
@@ -90,11 +146,18 @@ impl SetupFailure {
             let kind = r.byte()?;
             let value = budget.tag(&mut r, kind, 1)?;
             component_envelope(&value)?;
+            // Best-effort Component semantics; a data-valid but non-Component
+            // reason is retained as raw NBT only and never fails the whole decode.
+            if let Ok(component) = Component::decode(&value) {
+                components.insert(id.clone(), component);
+            }
             reasons.insert(id, value);
         }
         r.finish()?;
         Ok(Self {
             reasons,
+            components,
+            context: DiagnosticContext::default(),
             original_body: bytes.to_vec(),
         })
     }

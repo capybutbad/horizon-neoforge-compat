@@ -8,7 +8,7 @@ use crate::{
     modded::{self, Flow, ModdedQuery, ModdedSetup, QueryComponent},
     negotiation::{Direction, Negotiation, Offer, Registration, Selection, State},
     session::Outbound,
-    setup_failure::SetupFailure,
+    setup_failure::{DiagnosticContext, SetupFailure},
     Error, Result,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -229,7 +229,9 @@ impl Loader {
                 )
             }
             modded::FAILURE_CHANNEL => {
-                self.setup_failure = Some(SetupFailure::decode(bytes)?);
+                let failure = SetupFailure::decode(bytes)?;
+                self.setup_failure =
+                    Some(failure.with_context(DiagnosticContext::failure(channel)));
                 Err(Error::SetupFailed)
             }
             feature_flags::DATA_CHANNEL if self.feature_flags.is_some() => {
