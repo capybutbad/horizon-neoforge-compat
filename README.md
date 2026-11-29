@@ -1,3 +1,15 @@
+# Owner increment — awaited asynchronous host completion (local validation PASSED; hosted validation PENDING; no points)
+
+Configuration bridges can now hand work to the host/main thread through an
+epoch-bound completion ticket. The real owner loop awaits completed work
+without further server traffic and emits it fenced, charged and in order.
+Immediate replies never overtake it, finish refuses while it is pending, and
+it goes stale when the epoch ends. 33 ordered-owner tests. See NEXT_AGENT.md.
+ NOT full owner completion. **32/100; CANNOT JOIN.** All
+finish gates and default opt-outs remain.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — connection-wide explicit resource ledger (hosted validation PASSED; no points)
 
 Explicit NeoForge connections now share one connection-wide resource ledger.

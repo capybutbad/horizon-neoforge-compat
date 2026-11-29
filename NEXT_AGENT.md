@@ -1,3 +1,64 @@
+# Owner increment — awaited asynchronous host completion (local validation PASSED; hosted validation PENDING; no points)
+
+Continues verified code fbe19c86437cf6650c37c074eb95cfd0f10df159 (hosted run
+46296587945) and evidence HEAD 6ff6f1a882e337ba5cbc6b54d15dda20d86f8ae4. It
+implements the "Awaited completion" row of the acceptance matrix in
+docs/ordered-connection-owner.md for configuration epochs. Before this change a
+bridge could only answer synchronously from `receive`. Work that needs the host
+or main thread had no route: the bridge had to block the network thread or
+invent an empty success.
+
+- `early_configuration::HostCompletions` is one epoch's completion sink. The
+  owner binds it to the epoch's bridge through `Bridge::bind_host` (default:
+  ignore) before any payload. `begin()` returns a `HostTicket`; at most 16 are
+  outstanding per epoch (`host_work_limit`), and `begin` after the epoch ended
+  refuses with `stale_host_epoch`.
+- `HostTicket::complete(Ok(replies))` queues one atomic reply batch.
+  `complete(Err(..))` terminates the epoch. Dropping a ticket unsettled (a lost
+  or panicking host task) reports `host_work_abandoned`, so the epoch never
+  waits forever.
+- The real `configure_with_profile` loop drains completed batches every
+  iteration (after `poll_idle`, before the next read), in begin order, with no
+  further server traffic. Each batch is validated like an immediate reply,
+  then fenced (`admission_fence`), charged and written through the same
+  awaited `emit_reply_batch` path. Any failure ends the connection with
+  `configuration/host: …`. The early read timeout went from 500 ms to 100 ms
+  so completions are noticed promptly.
+- Immediate replies never overtake host work begun before them (or during the
+  same `receive`): while any ticket is outstanding they are parked in the same
+  ordered queue.
+- FinishConfiguration with outstanding or undelivered host work refuses
+  (`pending_host_work`) before `bridge.finish`. It does not wait at finish,
+  because the adapter leaves the configuration incarnation when it translates
+  the wire finish, so late replies could not be validly fenced.
+- On every epoch exit the sink is closed before `bridge.reset`. Undelivered
+  results are dropped and later completions return `stale_host_epoch`; nothing
+  is replayed into a successor epoch.
+
+Five new actual-runtime regressions are in `ordered_owner_tests`. Each runs the
+real `configure_with_profile` against a scripted TCP server:
+`owner_awaits_async_host_completion_without_further_traffic`,
+`owner_immediate_replies_never_overtake_pending_host_work`,
+`owner_finish_refuses_pending_host_work_and_late_completion_is_stale`,
+`owner_failed_abandoned_or_invalid_host_work_terminates_before_effects` and
+`owner_host_work_is_bounded_and_expires_with_the_epoch`. Negative checks on the
+worker (integration/local-negative-host-completion.txt) undo each mechanism in
+turn: the loop drain, parking, the `pending_host_work` finish refusal and
+closing the sink on drop. The targeted tests FAIL in every case, and the source
+is restored afterwards. Driver minimum: ordered-owner 28 → 33. check.py gained
+`test_host_completion_is_epoch_owned_and_awaited`, for 8 structure tests.
+
+This change is defensive. While the configuration finish refusal stays, no
+explicit-profile connection reaches play, so it is not a joining path and
+earns no points. Still missing for `owner`: negotiated split grants and
+routing, play-phase connection-wide accounting and generic prepared jobs beyond
+configuration. Profile-retaining reconnect after transfer stays refused.
+**32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
+opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
+schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — connection-wide explicit resource ledger (hosted validation PASSED; no points)
 
 Continues verified code 4f7bfea05574e5d92f9c8676631f812b998f5367 (hosted run

@@ -94,7 +94,7 @@ def main():
                 # Early replies and keepalives admit under the epoch fence, never a
                 # fresh capture; the fresh-capture route is only the fence-less case.
                 self.assertIn('Some(fence) => writer.send_epoch_batch(bodies, fence)', net)
-                self.assertEqual(body.count('.admission_fence()'), 3)
+                self.assertEqual(body.count('.admission_fence()'), 4)
                 self.assertIn('owner_fence.as_ref()', body)
             def test_explicit_profile_survives_play_reconfiguration_and_transfer(self):
                 # Production play keeps the connection's explicit profile; the
@@ -139,6 +139,24 @@ def main():
                 charge = owner_src[owner_src.index('pub(crate) fn charge(&self, packets: usize, bytes: usize)'):]
                 self.assertLess(charge.index('ledger.next(packets, bytes)'), charge.index('self.used.set(next)'))
                 self.assertLess(charge.index('self.used.set(next)'), charge.index('ledger.used.set(totals)'))
+            def test_host_completion_is_epoch_owned_and_awaited(self):
+                # Asynchronous host work is begun through the epoch's own sink,
+                # drained (fenced and charged) every loop iteration without further
+                # server traffic, never overtaken by immediate replies, refused at
+                # finish while pending, and closed (stale) before bridge reset.
+                cfg_body = net[net.index('fn configure_with_profile('):]
+                drain = cfg_body[cfg_body.index('.poll_idle()'):]
+                self.assertLess(drain.index('.host_completions()'), drain.index('.admission_fence()'))
+                self.assertLess(drain.index('.admission_fence()'), drain.index('emit_reply_batch('))
+                self.assertIn('configuration/host: ', cfg_body)
+                self.assertIn('self.host.park(replies)?', early)
+                self.assertIn('Failure("pending_host_work")', early)
+                finish = early[early.index('if self.host.outstanding() > 0 {\n            return Err(Failure("pending_host_work"));'):]
+                self.assertLess(0, finish.index('self.bridge.finish()?'))
+                drop = early[early.index("impl Drop for Endpoint<'_>"):]
+                self.assertLess(drop.index('self.host.close()'), drop.index('self.bridge.reset()'))
+                self.assertIn('fn bind_host(&mut self, host: HostCompletions)', early)
+                self.assertIn('pub(crate) fn host_completions(', owner_src)
             def test_opt_in_and_offer_suppression(self):
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('early_profile: Option<early_configuration::Profile>', net)
