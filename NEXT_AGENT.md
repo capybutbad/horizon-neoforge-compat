@@ -1,3 +1,58 @@
+# Owner increment — owner epoch bound to the adapter incarnation (hosted validation PENDING)
+
+Continues verified remote HEAD b809a6e1c732fbf26868c05de1c0775fa598a2c5 without
+replacing newer work. Before this change the runtime owner's Loader epoch
+(`ordered_owner::Epoch`, a process counter) and the adapter's phase-incarnation
+fence were two separate notions. Reply batches captured a FRESH fence at
+admission time, so a reply the old epoch produced would still have been admitted
+after a real phase re-entry into a successor configuration of the same
+connection. This change binds them together on the actual runtime path:
+
+- `ConnReader::configuration_fence()` captures this exact physical adapter plus
+  its current incarnation; `ConfigurationFence::is_current()` checks it under the
+  adapter domain; `ConfigurationOrder::admit()` refuses wrong-connection, stale
+  (including a re-entered successor) and closed fences before anything is queued.
+- `configure_with_profile` binds the owner (`OrderedOwner::bind_adapter`) right
+  after `order_configuration`, before any Loader work. `receive`/`dispatch`
+  refuse terminally (resetting the bridge) once that incarnation ends, before
+  the Loader observes a mixed phase/epoch. `poll_idle` refuses a stale partial
+  assembly; with no reassembler it has nothing to expire and leaves the finish
+  refusal diagnostic in place. The 1.21.1 adapter switches reading to Play
+  when it TRANSLATES a wire finish, while generated packets queued ahead of that
+  finish are still being read.
+- Every early reply batch and engine keepalive goes through
+  `QueuedWriter::send_epoch_batch` under the owner's `admission_fence()`, never a
+  fresh capture. Execution still re-checks the same fence in
+  `send_configuration_batch`.
+
+Three new actual-runtime regressions in `ordered_owner_tests` use the real
+`Connection`/adapter/`QueuedWriter` with REAL wire traffic for the re-entry
+(finish read, pinned finish sent, play StartConfiguration read,
+ConfigurationAcknowledged sent):
+`owner_epoch_fence_refuses_loader_work_after_real_phase_reentry`,
+`owner_epoch_reply_batch_cannot_escape_into_successor_incarnation`
+(the stale batch emits zero packets; the successor's own fence emits) and
+`owner_epoch_fence_refuses_wrong_connection_and_mixed_phase_before_effects`.
+Driver minimum: ordered-owner 17 → 20. check.py gained a structure test
+showing the bind happens before Loader work and that admission uses the epoch fence.
+
+Local worker validation (exact patch, pinned Horizon ae632edf, Rust 1.97.0, full
+`.github/workflows/horizon-full.yml` mirror): core, patch, fetch and full steps
+all passed. 16 companion / 10 early configuration / 20 ordered-owner / 23
+protocol-framing / 81 network-filter passed (3 ignored). Hosted validation of
+this exact source is PENDING; do not infer it from this local run.
+
+This is NOT full owner completion and earns no points. Still missing: negotiated
+split grants and routing, connection-wide login/play resource policy, awaited
+async host/main-thread completion, generic prepared jobs beyond configuration,
+and profile-safe reconnect/transfer. **32/100; CANNOT JOIN.** Both finish
+refusals and default split/flag opt-outs remain. No mod rewrites, live tests,
+merge, force-push, visibility or schedule changes. Commit footer policy is now
+`AI-Assisted-By: Viktor`. Earlier commits keep their published footers; history
+is not rewritten.
+
+--- Prior checkpoint follows ---
+
 # Diagnostics increment PASSED its own hosted run — `diagnostics` credited
 
 Continues verified remote HEAD c45155f7f0cb0614be111191926bb6904ee9b5f3 without
@@ -299,7 +354,7 @@ previous exact-SHA checkpoint below is historical runtime evidence.
 - Existing PR: https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/pull/1
 - Branch: `feat/neoforge-21.1.248-early-handshake`. Verify ACTUAL remote HEAD before
   editing AND publishing; preserve newer work. Never merge or force push.
-- EVERY commit footer: `AI-Assisted-By: QX AI assistant`.
+- EVERY new commit footer: `AI-Assisted-By: Viktor` (replaces the earlier QX footer; never rewrite published history).
 - MC1.21.1 / protocol767 / NeoForge21.1.248 only. Horizon pin
   `ae632edf48f6cae3ba52a5c81523ec712488c9cc`. No auto-updated pack assumption.
 - Public repository was authorized for standard hosted CI. No visibility changes,

@@ -1,3 +1,15 @@
+# Owner increment — owner epoch bound to the adapter incarnation (hosted validation PENDING)
+
+The runtime owner's Loader epoch is now bound to the exact physical adapter and
+phase incarnation it began in. Loader work and reply/keepalive admission refuse
+once that incarnation ends, including after a real re-entry. See NEXT_AGENT.md
+for details and local evidence (20 ordered-owner tests pass in the full
+worker mirror). Hosted validation of this source is pending. NOT full owner
+completion. **32/100; CANNOT JOIN.** All finish gates and default opt-outs
+remain.
+
+--- Prior checkpoint follows ---
+
 # Current milestone attempt — full owner not yet complete
 
 Published runtime [`a1fdf5c`](https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/commit/a1fdf5c83a36f3035b94a12a9477c4cef19d097f)

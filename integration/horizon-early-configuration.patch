@@ -28,12 +28,10 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  use std::path::PathBuf;
 
  impl Session {
-@@ -318,6 +329,30 @@
-     ) -> Self {
-         Self::start(
+@@ -320,6 +331,30 @@
              address, name, auth, info, lang, None, None, resources, false,
-+        )
-+    }
+         )
+     }
 +    /// Explicit early NeoForge endpoint. This bootstrap milestone intentionally
 +    /// refuses finish: it does not supply modded play/content conversion.
 +    pub fn connect_neoforge(
@@ -56,9 +54,11 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +            resources,
 +            false,
 +            Some(profile),
-         )
-     }
++        )
++    }
      /// `ClientHandshakePacketListenerImpl.handleHello`: LAN entries can continue
+     /// after session authentication fails; the server still decides whether to admit them.
+     /// Only for entries selected from LAN discovery, not addresses classified by IP.
 @@ -412,6 +447,22 @@
          cookies: Option<Cookies>,
          resources: Arc<ItemData>,
@@ -153,7 +153,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
      )?;
      deliver(
          send,
-@@ -1639,6 +1699,111 @@
+@@ -1639,6 +1699,117 @@
  /// while a world's first view streams in no longer ends the connection (#18380).
  /// Events main already dropped under pressure keep `send`, so keepalives are still
  /// answered behind them.
@@ -188,6 +188,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +    lang: &Language,
 +    bodies: Vec<Vec<u8>>,
 +    budget: &ordered_owner::ConfigurationBudget,
++    fence: Option<&horizon_protocol::connection::ConfigurationFence>,
 +) -> Result<(), Reason> {
 +    budget
 +        .outbound(&bodies)
@@ -202,10 +203,14 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +        .as_ref()
 +        .cloned()
 +        .ok_or_else(|| Reason::plain("Disconnected"))?;
-+    writer
-+        .send_batch(bodies)
-+        .and_then(|receipt| receipt.wait(timeout))
-+        .map_err(|error| Reason::plain(connection_lost(error, lang)))?;
++    // Admit under the owning epoch's fence, never a fresh capture: a reply an
++    // old incarnation produced must not escape into a successor configuration.
++    match fence {
++        Some(fence) => writer.send_epoch_batch(bodies, fence),
++        None => writer.send_batch(bodies),
++    }
++    .and_then(|receipt| receipt.wait(timeout))
++    .map_err(|error| Reason::plain(connection_lost(error, lang)))?;
 +    // A callback or write may have consumed the last remaining lifetime. Never
 +    // dispatch another original or report success after that absolute deadline.
 +    budget
@@ -220,6 +225,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +    lang: &Language,
 +    replies: Vec<early_configuration::Reply>,
 +    budget: &ordered_owner::ConfigurationBudget,
++    fence: Option<&horizon_protocol::connection::ConfigurationFence>,
 +) -> Result<(), Reason> {
 +    if replies.is_empty() {
 +        return Ok(());
@@ -239,7 +245,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                .map_err(|error| Reason::plain(format!("configuration/encode: {error}")))?,
 +        );
 +    }
-+    emit_early_bodies(writer, lang, bodies, budget)
++    emit_early_bodies(writer, lang, bodies, budget, fence)
 +}
 +
 +/// Own the reader borrow through the entire early configure call. Teardown can
@@ -265,7 +271,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn deliver(send: &ingress::Producer<Event>, lang: &Language, event: Event) -> Result<(), Reason> {
      send.send_waiting(event)
          .map_err(|refused| refusal(refused, lang))
-@@ -1750,18 +1915,102 @@
+@@ -1750,18 +1921,117 @@
      // The connection's first configuration, not a reconfiguration from play.
      initial: bool,
  ) -> Result<Dynamic, Reason> {
@@ -337,11 +343,25 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +            reader
 +                .set_read_timeout(Some(Duration::from_millis(500)))
 +                .map_err(|error| Reason::plain(connection_lost(error, lang)))?;
-+            Some(
-+                ordered_owner::OrderedOwner::new(epoch, profile, None)
-+                    .map_err(|error| Reason::plain(format!("configuration/bootstrap: {error}")))?,
-+            )
++            let mut owner = ordered_owner::OrderedOwner::new(epoch, profile, None)
++                .map_err(|error| Reason::plain(format!("configuration/bootstrap: {error}")))?;
++            // Bind the epoch to this exact physical adapter incarnation before any
++            // Loader work: later phase changes (or a re-entered successor) end it.
++            let fence = reader
++                .configuration_fence()
++                .map_err(|error| Reason::plain(format!("configuration/order: {error}")))?;
++            owner
++                .bind_adapter(fence)
++                .map_err(|error| Reason::plain(format!("configuration/order: {error}")))?;
++            Some(owner)
 +        }
++        None => None,
++    };
++    // Engine keepalive replies share the owner epoch's admission fence.
++    let owner_fence = match owner.as_mut() {
++        Some(owner) => owner
++            .admission_fence()
++            .map_err(|error| Reason::plain(format!("configuration/order: {error}")))?,
 +        None => None,
 +    };
      let mut negotiation =
@@ -357,6 +377,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                lang,
 +                vec![body],
 +                budget.as_ref().expect("early budget"),
++                owner_fence.as_ref(),
 +            );
 +        }
          match writer.lock().unwrap().as_mut() {
@@ -372,7 +393,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              None => Err(Reason::plain("Disconnected")),
          }
      };
-@@ -1793,19 +2042,105 @@
+@@ -1793,19 +2063,113 @@
      };
      // With only engine declarations the client waits for the server's query, so a vanilla
      // server is sent nothing new.
@@ -465,19 +486,27 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
 +                        let replies = owner
 +                            .dispatch(&inner.channel, &inner.data)
 +                            .map_err(|error| Reason::plain(owner_error(&error, &inner.channel)))?;
++                        let fence = owner
++                            .admission_fence()
++                            .map_err(|error| Reason::plain(owner_error(&error, &inner.channel)))?;
 +                        emit_reply_batch(
 +                            writer,
 +                            lang,
 +                            replies,
 +                            budget.as_ref().expect("early budget"),
++                            fence.as_ref(),
 +                        )?;
 +                    }
 +                    ordered_owner::Step::Replies(replies) => {
++                        let fence = owner
++                            .admission_fence()
++                            .map_err(|error| Reason::plain(owner_error(&error, &p.channel)))?;
 +                        emit_reply_batch(
 +                            writer,
 +                            lang,
 +                            replies,
 +                            budget.as_ref().expect("early budget"),
++                            fence.as_ref(),
 +                        )?;
 +                    }
 +                }
@@ -485,7 +514,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                  server_build = crate::build_mismatch::decode(&p.data);
              }
-@@ -1945,6 +2280,14 @@
+@@ -1945,6 +2309,14 @@
                  let _ = send.send(Event::ServerLinks(p.links));
              }
              cfg::Clientbound::Transfer(p) => {
@@ -500,7 +529,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  let _ = send.send(Event::Transfer {
                      host: p.host,
                      port: p.port,
-@@ -1953,6 +2296,17 @@
+@@ -1953,6 +2325,17 @@
              }
              cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
              cfg::Clientbound::FinishConfiguration(_) => {
@@ -518,18 +547,18 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
-@@ -1995,6 +2349,11 @@
-                     })
+@@ -1996,6 +2379,11 @@
                      .map_err(Reason::plain)?;
                  return Ok(registries);
-+            }
+             }
 +            cfg::Clientbound::Unknown(id, _) if owner.is_some() => {
 +                return Err(Reason::plain(format!(
 +                    "configuration/packet/{id}: unsupported_packet"
 +                )));
-             }
++            }
              _ => {}
          }
+     }
 diff --git a/crates/horizon-client/src/net/early_configuration.rs b/crates/horizon-client/src/net/early_configuration.rs
 new file mode 100644
 --- /dev/null
@@ -1262,15 +1291,18 @@ diff --git a/crates/horizon-client/src/net/ordered_owner.rs b/crates/horizon-cli
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner.rs
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,335 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Partial ordered early-configuration owner, not a connection-wide actor.
 +//!
 +//! The configure loop serializes its socket ingress, bridge dispatch, bounded
 +//! reply-batch completion and idle polling. The bridge and optional reassembler
-+//! reset on terminal teardown. Adapter phase transitions/generated queues,
-+//! stale prepared originals, negotiated bidirectional split authority and the
-+//! complete profile lifecycle are NOT yet under one serialization domain.
++//! reset on terminal teardown. The runtime binds each owner epoch to the exact
++//! physical adapter + phase incarnation it began in: Loader work, idle polls and
++//! reply/keepalive admission refuse once that incarnation ends (any phase
++//! transition, including a re-entered successor configuration). Negotiated
++//! bidirectional split authority, async host completion and the complete
++//! profile lifecycle are NOT yet owned here.
 +//!
 +//! Production installs no split reassembler: only a genuine future negotiated
 +//! grant plus installed host handlers could authorize one. The companion uses
@@ -1284,7 +1316,7 @@ new file mode 100644
 +    time::{Duration, Instant},
 +};
 +
-+use horizon_protocol::Error;
++use horizon_protocol::{Error, connection::ConfigurationFence};
 +
 +use super::early_configuration::{Endpoint, Profile, Reply};
 +
@@ -1331,6 +1363,9 @@ new file mode 100644
 +    epoch: Epoch,
 +    endpoint: Option<Endpoint<'a>>,
 +    reassembly: Option<Box<dyn Reassembly>>,
++    /// The adapter incarnation this epoch began in, once bound by the runtime.
++    /// Loader work and reply admission are valid only while it stays current.
++    fence: Option<ConfigurationFence>,
 +    /// Owner creation instant, the base for the monotonic millisecond clock the
 +    /// reassembler's absolute idle deadline is measured against.
 +    base: Instant,
@@ -1353,6 +1388,7 @@ new file mode 100644
 +                })?,
 +            ),
 +            reassembly,
++            fence: None,
 +            base: Instant::now(),
 +            terminated: false,
 +        })
@@ -1368,7 +1404,50 @@ new file mode 100644
 +
 +    /// Whether `tag` is this owner's live epoch. Stale work is refused.
 +    pub(crate) fn active(&self, tag: Epoch) -> bool {
-+        !self.terminated && tag == self.epoch
++        !self.terminated && tag == self.epoch && self.fence.as_ref().is_none_or(|f| f.is_current())
++    }
++
++    /// Bind this epoch to the exact physical adapter incarnation it began in.
++    /// Exactly once, before any Loader work; a stale fence refuses immediately.
++    pub(crate) fn bind_adapter(
++        &mut self,
++        fence: ConfigurationFence,
++    ) -> horizon_protocol::Result<()> {
++        if self.terminated {
++            return Err(Error::new("terminated owner epoch"));
++        }
++        if self.fence.is_some() {
++            return Err(self.fail(Error::new("owner epoch already bound to an adapter")));
++        }
++        if !fence.is_current() {
++            return Err(self.fail(Error::new("stale configuration epoch fence")));
++        }
++        self.fence = Some(fence);
++        Ok(())
++    }
++
++    /// Refuse (terminally) once the bound adapter incarnation has ended, BEFORE
++    /// the Loader, reassembler or a reply admission observes the mixed epoch.
++    fn check_fence(&mut self) -> horizon_protocol::Result<()> {
++        if self.fence.as_ref().is_some_and(|fence| !fence.is_current()) {
++            return Err(self.fail(Error::new(
++                "owner epoch outlived its adapter configuration incarnation",
++            )));
++        }
++        Ok(())
++    }
++
++    /// The fence every reply batch of this epoch must be admitted under. `None`
++    /// only for an unbound owner (selected owner-direct tests); the runtime
++    /// configure path always binds. Never a fresh capture at admission time.
++    pub(crate) fn admission_fence(
++        &mut self,
++    ) -> horizon_protocol::Result<Option<ConfigurationFence>> {
++        if self.terminated {
++            return Err(Error::new("terminated owner epoch"));
++        }
++        self.check_fence()?;
++        Ok(self.fence.clone())
 +    }
 +
 +    fn now_ms(&self) -> u64 {
@@ -1384,6 +1463,7 @@ new file mode 100644
 +        if self.terminated {
 +            return Err(Error::new("terminated owner epoch"));
 +        }
++        self.check_fence()?;
 +        // Ordinary traffic cannot postpone the absolute assembly deadline.
 +        self.poll_idle()?;
 +        if channel == SPLIT_CHANNEL && self.reassembly.is_some() {
@@ -1416,6 +1496,7 @@ new file mode 100644
 +        if self.terminated {
 +            return Err(Error::new("terminated owner epoch"));
 +        }
++        self.check_fence()?;
 +        let result = self
 +            .endpoint
 +            .as_mut()
@@ -1432,6 +1513,16 @@ new file mode 100644
 +        if self.terminated {
 +            return Err(Error::new("terminated owner epoch"));
 +        }
++        // Nothing to expire without a reassembler. The adapter leaves the
++        // incarnation as soon as it TRANSLATES a wire finish, while generated
++        // packets queued ahead of that finish are still being read; Loader work
++        // and reply admission refuse in that window, but an idle poll must not
++        // preempt the finish refusal's diagnostic. A partial assembly from an
++        // ended incarnation is stale and terminal.
++        if self.reassembly.is_none() {
++            return Ok(());
++        }
++        self.check_fence()?;
 +        let Some(reassembler) = self.reassembly.as_mut() else {
 +            return Ok(());
 +        };
@@ -1458,6 +1549,7 @@ new file mode 100644
 +        // Reset the bridge now, not only when a caller eventually drops us.
 +        // Taking it also makes repeated terminate/Drop exactly-once.
 +        self.endpoint.take();
++        self.fence.take();
 +        if let Some(mut reassembler) = self.reassembly.take() {
 +            reassembler.close();
 +        }
@@ -1539,7 +1631,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,791 @@
+@@ -0,0 +1,978 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -2331,6 +2423,193 @@ new file mode 100644
 +    let next = ConfigurationBudget::new(limits);
 +    next.outbound(&[vec![0; 8]]).unwrap(); // independent successor still live
 +}
++
++/// Drive ONE real phase re-entry through the actual adapter with wire traffic:
++/// read 767 finish (reading Play), send pinned finish (writing Play), read play
++/// StartConfiguration, send ConfigurationAcknowledged. Both phases end in
++/// Configuration again, but in a newer adapter incarnation.
++fn reenter_configuration(
++    reader: &mut ConnReader,
++    writer: &mut horizon_protocol::connection::ConnWriter,
++    peer: &mut Connection,
++) {
++    use horizon_protocol::{State, adapter::ServerVersion, buf::Writer, ids};
++    peer.send(&[3]).unwrap(); // 767 wire clientbound finish_configuration
++    // The adapter queues generated packets ahead of the translated finish.
++    recv_until(
++        reader,
++        ids::configuration::clientbound::FINISH_CONFIGURATION,
++    );
++    let mut finish = Writer::new();
++    finish.varint(ids::configuration::serverbound::FINISH_CONFIGURATION);
++    writer.send(&finish.data).unwrap();
++    peer.recv().unwrap();
++    let start = ServerVersion::V1_21_1
++        .clientbound_id_down(State::Play, ids::play::clientbound::START_CONFIGURATION)
++        .expect("1.21.1 carries start_configuration");
++    let mut wire = Writer::new();
++    wire.varint(start);
++    peer.send(&wire.data).unwrap();
++    recv_until(reader, ids::play::clientbound::START_CONFIGURATION);
++    let mut ack = Writer::new();
++    ack.varint(ids::play::serverbound::CONFIGURATION_ACKNOWLEDGED);
++    writer.send(&ack.data).unwrap();
++    peer.recv().unwrap();
++}
++
++/// Read (bounded) until the pinned packet `id`, skipping adapter-generated ones.
++fn recv_until(reader: &mut ConnReader, id: i32) {
++    for _ in 0..256 {
++        if reader.recv().unwrap().0 == id {
++            return;
++        }
++    }
++    panic!("pinned packet {id} never arrived");
++}
++
++fn bound_owner<'a>(profile: &'a Profile, reader: &ConnReader) -> ordered_owner::OrderedOwner<'a> {
++    let epoch = ordered_owner::Epoch(NEXT_OWNER_EPOCH.fetch_add(1, Ordering::Relaxed));
++    let mut owner = ordered_owner::OrderedOwner::new(epoch, profile, None).unwrap();
++    owner
++        .bind_adapter(reader.configuration_fence().unwrap())
++        .unwrap();
++    owner
++}
++
++/// The owner's Loader epoch is bound to the exact adapter incarnation it began
++/// in. After a REAL phase re-entry (both phases Configuration again, newer
++/// incarnation) the old epoch refuses before the Loader observes anything, and
++/// terminally resets the bridge exactly once.
++#[test]
++fn owner_epoch_fence_refuses_loader_work_after_real_phase_reentry() {
++    let observed = Arc::new(Observed::default());
++    let profile = profile(&observed);
++    let (client, mut peer) = ordered_configured_pair();
++    client.reader.order_configuration().unwrap();
++    let (mut reader, mut writer) = client.split();
++    let mut owner = bound_owner(&profile, &reader);
++    assert!(owner.active(owner.epoch()));
++    assert!(matches!(
++        owner.receive("c:version", &[1, 1]).unwrap(),
++        ordered_owner::Step::Replies(replies) if replies.len() == 1
++    ));
++    reenter_configuration(&mut reader, &mut writer, &mut peer);
++    // The successor incarnation is a valid configuration of its own...
++    assert!(reader.configuration_fence().is_ok());
++    // ...but the old owner epoch is stale in it.
++    assert!(!owner.active(owner.epoch()));
++    let error = owner.receive("c:version", &[1, 1]).err().unwrap();
++    assert!(error.to_string().contains("incarnation"), "{error}");
++    assert!(owner.is_terminated());
++    assert_eq!(observed.received.lock().unwrap().len(), 1);
++    assert_eq!(observed.starts.load(Ordering::Relaxed), 1);
++    assert_eq!(observed.resets.load(Ordering::Relaxed), 1);
++    assert!(owner.poll_idle().is_err());
++    assert!(owner.dispatch("c:version", &[1, 1]).is_err());
++    assert!(owner.admission_fence().is_err());
++    assert_eq!(observed.received.lock().unwrap().len(), 1);
++    assert_eq!(observed.resets.load(Ordering::Relaxed), 1);
++}
++
++/// A reply batch the old epoch produced cannot be emitted in the successor
++/// incarnation, even though a fresh admission-time capture would accept it.
++/// Refusal queues and emits nothing; successor work under its own fence flows.
++#[test]
++fn owner_epoch_reply_batch_cannot_escape_into_successor_incarnation() {
++    let observed = Arc::new(Observed::default());
++    let profile = profile(&observed);
++    let (client, mut peer) = ordered_configured_pair();
++    client.reader.order_configuration().unwrap();
++    let (mut reader, mut writer) = client.split();
++    let mut owner = bound_owner(&profile, &reader);
++    let ordered_owner::Step::Replies(replies) = owner.receive("c:version", &[1, 1]).unwrap() else {
++        panic!("expected a reply batch");
++    };
++    let fence = owner
++        .admission_fence()
++        .unwrap()
++        .expect("runtime-bound owner fence");
++    let bodies: Vec<Vec<u8>> = replies
++        .into_iter()
++        .map(|reply| {
++            cfg::Serverbound::CustomPayload(cfg::CustomPayload {
++                channel: reply.channel,
++                data: reply.body,
++            })
++            .try_encode()
++            .unwrap()
++        })
++        .collect();
++    reenter_configuration(&mut reader, &mut writer, &mut peer);
++    let writer = QueuedWriter::new(writer).unwrap();
++    let error = writer
++        .send_epoch_batch(bodies.clone(), &fence)
++        .err()
++        .expect("stale epoch batch refused at admission");
++    assert!(error.to_string().contains("stale"), "{error}");
++    assert!(owner.admission_fence().is_err());
++    assert!(owner.is_terminated());
++    peer.reader
++        .set_read_timeout(Some(Duration::from_millis(100)))
++        .unwrap();
++    assert!(peer.recv().is_err(), "stale batch must expose zero packets");
++    // Refusal was epoch-specific: the successor's own fence admits and emits.
++    let successor = reader.configuration_fence().unwrap();
++    writer
++        .send_epoch_batch(bodies.clone(), &successor)
++        .unwrap()
++        .wait(Duration::from_secs(2))
++        .unwrap();
++    let (id, payload) = peer.recv().unwrap();
++    assert_eq!(id, 2); // 767 serverbound configuration custom_payload
++    assert_eq!(payload, bodies[0][1..]);
++}
++
++/// Wrong-connection and mixed-phase fences refuse before any effect: a foreign
++/// fence cannot admit on this writer; once only the READING phase has left
++/// Configuration, the epoch's fence, its Loader work and a late bind all refuse.
++#[test]
++fn owner_epoch_fence_refuses_wrong_connection_and_mixed_phase_before_effects() {
++    let observed = Arc::new(Observed::default());
++    let profile = profile(&observed);
++    let (foreign, _foreign_peer) = ordered_configured_pair();
++    let (client, mut peer) = ordered_configured_pair();
++    foreign.reader.order_configuration().unwrap();
++    client.reader.order_configuration().unwrap();
++    let foreign_fence = foreign.reader.configuration_fence().unwrap();
++    let (mut reader, writer) = client.split();
++    let writer = QueuedWriter::new(writer).unwrap();
++    let error = writer
++        .send_epoch_batch(vec![vec![7, 0]], &foreign_fence)
++        .err()
++        .expect("foreign fence refused");
++    assert!(error.to_string().contains("another connection"), "{error}");
++    let own = reader.configuration_fence().unwrap();
++    let mut owner = bound_owner(&profile, &reader);
++    peer.send(&[3]).unwrap(); // 767 wire finish: reading Play, writing Configuration
++    reader.recv().unwrap();
++    assert!(reader.configuration_fence().is_err());
++    assert!(writer.send_epoch_batch(vec![vec![7, 0]], &own).is_err());
++    assert!(owner.receive("c:version", &[1, 1]).is_err());
++    assert!(observed.received.lock().unwrap().is_empty());
++    assert_eq!(observed.resets.load(Ordering::Relaxed), 1);
++    let late_observed = Arc::new(Observed::default());
++    let late_profile = self::profile(&late_observed);
++    let mut late =
++        ordered_owner::OrderedOwner::new(ordered_owner::Epoch(u64::MAX), &late_profile, None)
++            .unwrap();
++    assert!(late.bind_adapter(own).is_err());
++    assert!(late.is_terminated());
++    assert!(late.receive("c:version", &[1, 1]).is_err());
++    assert!(late_observed.received.lock().unwrap().is_empty());
++    peer.reader
++        .set_read_timeout(Some(Duration::from_millis(100)))
++        .unwrap();
++    assert!(
++        peer.recv().is_err(),
++        "refused batches must expose zero packets"
++    );
++}
 diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-client/src/net/queued_writer.rs
 --- a/crates/horizon-client/src/net/queued_writer.rs
 +++ b/crates/horizon-client/src/net/queued_writer.rs
@@ -2507,18 +2786,10 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
          self.retired.store(true, Ordering::Release);
          sender.take();
          drop(sender);
-@@ -274,6 +368,45 @@
-         };
-         match sender.try_send(WriteJob::Packet(owned), capacity) {
-             Ok(()) => Ok(()),
-+            Err(TrySendError::Full(_)) => {
-+                self.alive.store(false, Ordering::Release);
-+                self.closer.close();
-+                Err(Error::new("client writer backpressure"))
-+            }
-+            Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
-+        }
-+    }
+@@ -282,6 +376,69 @@
+             Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
+         }
+     }
 +    /// Reserve one bounded job for the WHOLE batch, including retained outer
 +    /// vector capacity. Admission exposes zero packets on failure. The returned
 +    /// receipt must be awaited outside all engine/shared-writer locks. This does
@@ -2529,6 +2800,30 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +        }
 +        let capacity = batch_charge(&bodies)?;
 +        let fence = self.configuration_order.capture()?;
++        self.admit_batch(bodies, capacity, fence)
++    }
++    /// Admit a whole batch under the fence its owning configuration epoch
++    /// captured, NOT a fresh capture: work an old epoch produced can never be
++    /// emitted in a successor incarnation of the same connection, nor on another
++    /// connection. Refusal queues nothing. Same receipt contract as send_batch.
++    pub(crate) fn send_epoch_batch(
++        &self,
++        bodies: Vec<Vec<u8>>,
++        fence: &ConfigurationFence,
++    ) -> Result<WriteReceipt> {
++        if !self.alive.load(Ordering::Acquire) || self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("client writer disconnected"));
++        }
++        let capacity = batch_charge(&bodies)?;
++        let fence = self.configuration_order.admit(fence)?;
++        self.admit_batch(bodies, capacity, Some(fence))
++    }
++    fn admit_batch(
++        &self,
++        bodies: Vec<Vec<u8>>,
++        capacity: usize,
++        fence: Option<ConfigurationFence>,
++    ) -> Result<WriteReceipt> {
 +        let (complete, completion) = mpsc::sync_channel(1);
 +        let sender = self.sender.lock().unwrap();
 +        let Some(sender) = sender.as_ref() else {
@@ -2550,10 +2845,18 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 +                    completed: false,
 +                })
 +            }
-             Err(TrySendError::Full(_)) => {
-                 self.alive.store(false, Ordering::Release);
-                 self.closer.close();
-@@ -340,6 +473,9 @@
++            Err(TrySendError::Full(_)) => {
++                self.alive.store(false, Ordering::Release);
++                self.closer.close();
++                Err(Error::new("client writer backpressure"))
++            }
++            Err(TrySendError::Disconnected(_)) => Err(Error::new("client writer disconnected")),
++        }
++    }
+     pub(crate) fn disconnect(&self, body: Vec<u8>) {
+         let mut sender = self.sender.lock().unwrap();
+         self.terminal.store(true, Ordering::Release);
+@@ -340,6 +497,9 @@
              WriteJob::Packet(bytes) | WriteJob::Contents(bytes) | WriteJob::Disconnect(bytes) => {
                  bytes.capacity()
              }
@@ -2808,7 +3111,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
 diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol/src/connection.rs
 --- a/crates/horizon-protocol/src/connection.rs
 +++ b/crates/horizon-protocol/src/connection.rs
-@@ -12,10 +12,18 @@
+@@ -12,11 +12,19 @@
      net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
      sync::{
          Arc,
@@ -2817,7 +3120,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
      },
      time::{Duration, Instant},
  };
-+
+
 +/// Shared packet-id boundary for socket bodies and reconstructed originals.
 +/// Does not frame, decompress, translate, or dispatch the packet.
 +fn packet_id(body: &[u8]) -> Result<(i32, usize)> {
@@ -2825,9 +3128,10 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +    let id = reader.varint()?;
 +    Ok((id, reader.position()))
 +}
-
++
  mod memory;
  pub use memory::Pipe;
+
 @@ -100,6 +108,12 @@
  }
 
@@ -2865,7 +3169,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
      memory: bool,
      stream: Stream,
      encrypt: Option<Cfb8>,
-@@ -135,6 +156,48 @@
+@@ -135,6 +156,85 @@
      /// Set on a server for a client of an older release: what is sent is renumbered.
      older_client: Option<Arc<crate::adapter::ClientSession>>,
  }
@@ -2876,9 +3180,24 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +    terminal: Arc<AtomicBool>,
 +}
 +/// Non-forgeable, connection-specific incarnation. Never authorizes split traffic.
++/// Cloning copies an existing capability; it cannot mint a new incarnation.
++#[derive(Clone)]
 +pub struct ConfigurationFence {
 +    adapter: Arc<crate::adapter::Session>,
 +    generation: u64,
++}
++impl ConfigurationFence {
++    /// Whether this exact physical adapter is still in the SAME ordered protocol
++    /// 767 configuration incarnation: both phases Configuration, no transition
++    /// since capture. Checked under the adapter domain. A re-entered successor
++    /// configuration has a newer generation, so an old fence stays stale.
++    pub fn is_current(&self) -> bool {
++        if !self.adapter.configuration_is_ordered() {
++            return false;
++        }
++        let order = self.adapter.ordered();
++        order.configuration() && order.generation() == self.generation
++    }
 +}
 +impl ConfigurationOrder {
 +    /// Capture at admission, not later when a queued job happens to execute.
@@ -2904,6 +3223,28 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +        }))
 +    }
 +}
++impl ConfigurationOrder {
++    /// Admit work under a fence its owning epoch captured EARLIER, rather than
++    /// whatever incarnation happens to be live at admission. Wrong-connection,
++    /// stale (including re-entered successor) and closed fences are refused
++    /// before any job is queued. Execution re-checks the same fence.
++    pub fn admit(&self, fence: &ConfigurationFence) -> Result<ConfigurationFence> {
++        if self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("closed configuration order"));
++        }
++        let adapter = self
++            .adapter
++            .as_ref()
++            .ok_or_else(|| Error::new("missing configuration adapter"))?;
++        if !Arc::ptr_eq(adapter, &fence.adapter) {
++            return Err(Error::new("configuration fence from another connection"));
++        }
++        if !fence.is_current() || self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("stale configuration epoch fence"));
++        }
++        Ok(fence.clone())
++    }
++}
 +/// A mapped original plus its exact physical adapter and phase incarnation.
 +/// The bytes cannot be extracted and accidentally passed through translation twice.
 +pub struct PreparedConfiguration {
@@ -2914,7 +3255,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
  /// `InetAddress.getByName` under Java's default `java.net.preferIPv6Addresses=false`: IPv4
  /// addresses first, whatever order the system resolver gives (macOS lists IPv6 first). Vanilla
  /// connects to that first address only; the rest stay here as fallbacks.
-@@ -278,10 +341,15 @@
+@@ -278,10 +378,15 @@
      }
      fn over(stream: Stream) -> Result<Self> {
          let counters = Arc::new(Counters::default());
@@ -2930,7 +3271,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
                  memory,
                  stream,
                  buffer: Vec::new(),
-@@ -295,6 +363,8 @@
+@@ -295,6 +400,8 @@
                  older_client: None,
              },
              writer: ConnWriter {
@@ -2939,7 +3280,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
                  memory,
                  stream: write,
                  encrypt: None,
-@@ -359,7 +429,14 @@
+@@ -359,7 +466,14 @@
      /// goes in through [`ConnReader::read_from`]; [`ConnWriter::frame_into`]
      /// makes what is to be sent. Their own reads and writes fail from now on.
      pub fn detach(mut self) -> (Socket, ConnReader, ConnWriter) {
@@ -2955,7 +3296,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          let socket = match std::mem::replace(&mut self.reader.stream, Stream::Detached) {
              Stream::Tcp(s) => Socket::Tcp(s),
              Stream::Memory(p) => Socket::Memory(p),
-@@ -394,17 +471,133 @@
+@@ -394,17 +508,157 @@
      }
      /// Read exactly `len` bytes as they are, with no framing.
      pub fn read_raw(&mut self, len: usize) -> Result<Vec<u8>> {
@@ -2979,6 +3320,30 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
 +            .ok_or_else(|| Error::new("ordered configuration requires adapter"))?
 +            .ordered()
 +            .enable_configuration()
++    }
++
++    /// Capture the owning epoch's fence: this exact physical adapter plus its
++    /// current phase incarnation. Requires [`Self::order_configuration`] and both
++    /// protocol 767 phases in Configuration. Grants no split or task authority.
++    pub fn configuration_fence(&self) -> Result<ConfigurationFence> {
++        if self.reassembly_failed || self.terminal.load(Ordering::Acquire) {
++            return Err(Error::new("closed configuration transport"));
++        }
++        let adapter = self
++            .adapter
++            .as_ref()
++            .ok_or_else(|| Error::new("ordered configuration requires adapter"))?;
++        if !adapter.configuration_is_ordered() {
++            return Err(Error::new("configuration ordering not enabled"));
++        }
++        let order = adapter.ordered();
++        if self.terminal.load(Ordering::Acquire) || !order.configuration() {
++            return Err(Error::new("configuration fence outside its epoch"));
++        }
++        Ok(ConfigurationFence {
++            adapter: adapter.clone(),
++            generation: order.generation(),
++        })
 +    }
 +
      /// Whether this reader uses the engine's in-memory transport.
@@ -3089,7 +3454,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          if let Some(packet) = self.adapter.as_ref().and_then(|a| a.next_incoming()) {
              return Ok(packet);
          }
-@@ -416,6 +609,7 @@
+@@ -416,6 +670,7 @@
              return Ok(packet);
          }
          loop {
@@ -3097,7 +3462,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
              match self.next()? {
                  Next::Packet((id, payload)) if self.older_client.is_some() => {
                      let client = self.older_client.as_ref().expect("checked");
-@@ -426,10 +620,14 @@
+@@ -426,10 +681,14 @@
                  Next::Packet(packet) => match &self.adapter {
                      None => return Ok(packet),
                      Some(a) => {
@@ -3114,7 +3479,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
                              return Ok(packet);
                          }
                      }
-@@ -443,6 +641,10 @@
+@@ -443,6 +702,10 @@
      /// more: for a detached reader, after [`Self::read_from`]. Only an older
      /// client's renumbering applies (a server's connection has no other).
      pub fn buffered(&mut self) -> Result<Option<(i32, Vec<u8>)>> {
@@ -3125,7 +3490,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          if let Some(packet) = self
              .older_client
              .as_ref()
-@@ -451,6 +653,7 @@
+@@ -451,6 +714,7 @@
              return Ok(Some(packet));
          }
          loop {
@@ -3133,7 +3498,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
              match self.next()? {
                  Next::Packet((id, payload)) if self.older_client.is_some() => {
                      let client = self.older_client.as_ref().expect("checked");
-@@ -468,6 +671,14 @@
+@@ -468,6 +732,14 @@
      /// buffer: the bytes read, 0 at the end of the stream, or its error
      /// (`WouldBlock` when nothing waits).
      pub fn read_from(&mut self, source: &mut impl Read) -> std::io::Result<usize> {
@@ -3148,7 +3513,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          let wanted = match self.next_header() {
              Ok(Some((prefix, len))) => prefix + len,
              _ => 0,
-@@ -514,14 +725,11 @@
+@@ -514,14 +786,11 @@
                  if body.is_empty() {
                      return Ok(None);
                  }
@@ -3166,7 +3531,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
                  body.drain(..at);
                  Ok(Some((id, body)))
              }
-@@ -530,6 +738,16 @@
+@@ -530,6 +799,16 @@
      /// Read once from the stream into the buffer, with room for at least
      /// `frame` bytes of unconsumed data (a whole frame, once its length is known).
      fn fill(&mut self, frame: usize) -> Result<()> {
@@ -3183,7 +3548,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          let mut stream = std::mem::replace(&mut self.stream, Stream::Detached);
          let read = self.fill_from(&mut stream, frame);
          self.stream = stream;
-@@ -581,7 +799,29 @@
+@@ -581,7 +860,29 @@
      }
      /// A [`Closer`] for this connection.
      pub fn closer(&self) -> Result<Closer> {
@@ -3214,7 +3579,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
      }
      pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<()> {
          Ok(self.stream.set_read_timeout(timeout)?)
-@@ -615,6 +855,9 @@
+@@ -615,6 +916,9 @@
      /// Remove this exact writer, leaving an explicitly disconnected placeholder.
      pub fn take(&mut self) -> Self {
          let placeholder = Self {
@@ -3224,7 +3589,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
              memory: self.memory,
              stream: Stream::Detached,
              encrypt: None,
-@@ -628,7 +871,13 @@
+@@ -628,7 +932,13 @@
 
      /// An independent shutdown handle for this writer.
      pub fn closer(&self) -> Result<Closer> {
@@ -3239,7 +3604,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
      }
      /// Encode frame contents for this transport. Memory packets bypass network
      /// compression and its size limits; use this before `frame_into` when detached.
-@@ -671,6 +920,9 @@
+@@ -671,6 +981,9 @@
      /// Write bytes as they are, with no framing: the legacy server list ping
      /// (`LegacyServerPinger`) is not a framed protocol.
      pub fn write_raw(&mut self, data: &[u8]) -> Result<()> {
@@ -3249,7 +3614,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          self.stream.write_all(data)?;
          self.stream.flush()?;
          Ok(())
-@@ -697,8 +949,195 @@
+@@ -697,8 +1010,195 @@
      pub fn for_client_is_plain(&self) -> bool {
          self.older_client.is_none()
      }
@@ -3445,7 +3810,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          if self.older_client.is_some() {
              for body in self.for_client(body)? {
                  self.send_contents(&self.contents(&body)?)?;
-@@ -706,6 +1145,19 @@
+@@ -706,6 +1206,19 @@
              return Ok(());
          }
          if let Some(a) = self.adapter.clone() {
@@ -3465,7 +3830,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
              if let Some(body) = a.serverbound(body)? {
                  self.send_contents(&self.contents(&body)?)?;
              }
-@@ -718,6 +1170,9 @@
+@@ -718,6 +1231,9 @@
      }
      /// Send a frame whose contents [`Self::contents`] made for this transport.
      pub fn send_contents(&mut self, contents: &[u8]) -> Result<()> {
@@ -3475,7 +3840,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          let mut framed = Vec::with_capacity(contents.len() + 3);
          self.frame_into(contents, &mut framed);
          self.stream.write_all(&framed)?;
-@@ -786,6 +1241,10 @@
+@@ -786,6 +1302,10 @@
              .fetch_add((out.len() - at) as i64, Ordering::Relaxed);
      }
      pub fn shutdown(&self) {
@@ -3486,7 +3851,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
          self.stream.shutdown();
      }
  }
-@@ -818,6 +1277,8 @@
+@@ -818,6 +1338,8 @@
 
      fn writer(encrypted: bool) -> ConnWriter {
          ConnWriter {
@@ -3495,7 +3860,7 @@ diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol
              memory: false,
              stream: Stream::Detached,
              encrypt: encrypted.then(|| Cfb8::new(&[7; 16], &[9; 16])),
-@@ -1315,3 +1776,947 @@
+@@ -1315,3 +1837,947 @@
          assert!(Connection::from_stream(stream).is_ok());
      }
  }

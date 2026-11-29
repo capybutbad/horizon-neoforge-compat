@@ -178,4 +178,4 @@ Registry unit tests use explicit synthetic hosts, not actual Horizon semantics.
 
 Keep all assistant-created commits, including merge/squash commits, attributed:
 
-    AI-Assisted-By: QX AI assistant
+    AI-Assisted-By: Viktor

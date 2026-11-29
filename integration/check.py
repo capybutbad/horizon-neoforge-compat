@@ -79,6 +79,21 @@ def main():
                     'p.channel == crate::build_mismatch::CHANNEL',
                     'let Some(p) = receive_application(']]
                 self.assertEqual(positions, sorted(positions))
+            def test_owner_epoch_bound_to_adapter_incarnation_before_loader_work(self):
+                body = net[net.index('fn configure_with_profile('):]
+                positions = [body.index(x) for x in [
+                    'reader\n            .order_configuration()',
+                    'ordered_owner::OrderedOwner::new(epoch, profile, None)',
+                    '.configuration_fence()',
+                    '.bind_adapter(fence)',
+                    'negotiation.initial()',
+                    'cfg::Clientbound::CustomPayload(p) if owner.is_some()']]
+                self.assertEqual(positions, sorted(positions))
+                # Early replies and keepalives admit under the epoch fence, never a
+                # fresh capture; the fresh-capture route is only the fence-less case.
+                self.assertIn('Some(fence) => writer.send_epoch_batch(bodies, fence)', net)
+                self.assertEqual(body.count('.admission_fence()'), 3)
+                self.assertIn('owner_fence.as_ref()', body)
             def test_opt_in_and_offer_suppression(self):
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('early_profile: Option<early_configuration::Profile>', net)
