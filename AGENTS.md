@@ -1,3 +1,59 @@
+# Owner increment — idle deadline is absolute on the actual route (local verification; hosted pending; no points)
+
+Continues code de99bd3ae2b5d81fe8e8e33920bb763d8ad7da82 (hosted run
+46332671196 PASSED) and evidence HEAD 99850ae. It covers the "Idle deadline"
+row of the acceptance matrix in docs/ordered-connection-owner.md: a partial
+split assembly expires with no further incoming packet, ordinary traffic and
+further fragments cannot extend it, and a finished assembly's deadline is
+replaced, never inherited, by the next one.
+
+- The new regression is
+  `owner_idle_deadline_is_absolute_and_replaced_per_assembly`. It runs the real
+  `configure_with_profile` over the pipe and every TCP compression on/off ×
+  encryption on/off cell, with five cases: `silent` (nothing after the first
+  fragment), `ordinary_traffic` (an answered packet every 50 ms),
+  `more_fragments` (middle fragments every 50 ms), `duplicate_first` (refused
+  at once as `split fragment ordering`, never a restart) and `replaced` (a
+  completed assembly dispatches `c:version` exactly once; the next partial
+  assembly then expires a full deadline after ITS own first fragment).
+- Timeout cases must end with `split assembly timeout`, never the 10 s
+  configuration lifetime and never `required_tasks_pending`, between the
+  deadline and the deadline plus 1.2 s (the 100 ms read-timeout wake). The
+  bridge never sees a raw fragment.
+- Caveat: the test wraps the production `Reassembler` (`src/split.rs`,
+  `MAX_ASSEMBLY_MILLIS = 30_000`) in `ScaledReassembly`, which multiplies only
+  the clock it is given by 100, so 30 s expire after 300 ms of wall time. The
+  deadline arithmetic, marker ordering and poisoning are the production code;
+  the 30 s wall-clock value itself is still covered by core tests only.
+- No runtime source change was needed: the read-timeout wake
+  (`configuration/idle:`), the loop-top poll (`configuration/deadline:`) and
+  `OrderedOwner::receive`'s poll already existed. This increment proves them
+  end to end.
+
+check.py gained `test_idle_deadline_is_absolute_and_replaced_per_assembly`, for
+13 structure tests. Driver minimum: ordered-owner 43 → 44. Negative checks on
+the worker are in integration/local-negative-idle-deadline.txt.
+- The test FAILS when neither the read-timeout wake nor the loop-top poll calls
+  `poll_idle` (only the lifetime then ends the connection).
+- It FAILS when the clock restarts on split traffic (the real reassembler
+  refuses the non-monotonic clock, `split clock moved backwards`), which is a
+  production guard rather than the timeout assertion itself.
+- Recorded honestly as NOT detected: removing only `receive`'s `poll_idle`. On
+  this route the loop-top poll runs before every receive, so it is redundant
+  here.
+
+This change is defensive. While the configuration finish refusal stays, no
+explicit-profile connection reaches play, so it is not a joining path and earns
+no points. The remaining `owner` work is play-dependent and is blocked by the
+finish gate, which stays in place without approval: split routing in play (both
+directions), play-phase connection-wide accounting and generic prepared jobs
+beyond configuration. Profile-retaining reconnect after transfer stays refused.
+**32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
+opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
+schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — terminal cleanup matrix with externally owned sockets (hosted validation PASSED; no points)
 
 Continues code 77ba6dee048cda775002eda515c6ab7c69ca2067 (hosted run

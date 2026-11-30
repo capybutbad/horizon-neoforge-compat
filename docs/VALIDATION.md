@@ -1,3 +1,16 @@
+# Owner increment — idle deadline is absolute on the actual route (local verification; hosted pending; no points)
+
+On the actual configure route (pipe and every TCP compression × encryption
+cell), a partial split assembly now provably expires at the real reassembler's
+absolute deadline with no further packet. Ordinary traffic, more fragments and
+duplicate first fragments cannot extend it, and each new assembly gets its own
+deadline. The clock is scaled ×100 in the test; the arithmetic is production.
+44 ordered-owner tests. See NEXT_AGENT.md.
+ NOT full owner completion. **32/100; CANNOT JOIN.** All
+finish gates and default opt-outs remain.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — terminal cleanup matrix with externally owned sockets (hosted validation PASSED; no points)
 
 Every failure class (unsupported, malformed, unnegotiated, admission, raw write,

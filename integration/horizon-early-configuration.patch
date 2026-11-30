@@ -2633,7 +2633,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,2827 @@
+@@ -0,0 +1,3014 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -2938,7 +2938,7 @@ new file mode 100644
 +    use super::*;
 +    use horizon_neoforge_compat::{
 +        modded::{ConnectionProtocol, Flow},
-+        split::{OutboundPacket, OutboundSplitter, Reassembler},
++        split::{MAX_ASSEMBLY_MILLIS, OutboundPacket, OutboundSplitter, Reassembler},
 +    };
 +
 +    /// Adapt the compatibility reassembler to the engine's local trait.
@@ -3672,6 +3672,193 @@ new file mode 100644
 +                ["neoforge:grant", "c:version", "neoforge:big", "c:version"],
 +                "{wire:?}: each original dispatched exactly once, in order"
 +            );
++        }
++    }
++
++    /// The real compatibility reassembler on a scaled clock: every owner
++    /// millisecond counts [`IDLE_SCALE`] reassembler milliseconds, so its own
++    /// absolute 30 s assembly deadline (`MAX_ASSEMBLY_MILLIS`) is reached after
++    /// 300 ms of real time. Only the clock is scaled; the deadline arithmetic,
++    /// marker ordering and poisoning are the production reassembler's.
++    const IDLE_SCALE: u64 = 100;
++    struct ScaledReassembly(Reassembler);
++    impl ordered_owner::Reassembly for ScaledReassembly {
++        fn receive(
++            &mut self,
++            body: &[u8],
++            now_ms: u64,
++        ) -> std::result::Result<Option<Vec<u8>>, String> {
++            self.0
++                .receive(body, now_ms.saturating_mul(IDLE_SCALE))
++                .map_err(|e| e.to_string())
++        }
++        fn check_deadline(&mut self, now_ms: u64) -> std::result::Result<(), String> {
++            self.0
++                .check_deadline(now_ms.saturating_mul(IDLE_SCALE))
++                .map_err(|e| e.to_string())
++        }
++        fn close(&mut self) {
++            self.0.close();
++        }
++        fn pending(&self) -> bool {
++            self.0.pending()
++        }
++    }
++    struct ScaledSplit;
++    impl early_configuration::SplitHandler for ScaledSplit {
++        fn reassembler(&self) -> Box<dyn ordered_owner::Reassembly> {
++            Box::new(ScaledReassembly(Reassembler::new()))
++        }
++    }
++
++    /// Idle deadline row: on the actual configure route (pipe and real TCP
++    /// across compression off/on x encryption off/on) a partial split assembly
++    /// expires at the reassembler's absolute deadline with NO further incoming
++    /// packet; ordinary traffic and further fragments cannot extend it; a
++    /// duplicate first fragment cannot restart it; and a completed assembly
++    /// cancels its deadline, so the next assembly gets a fresh one measured
++    /// from its own first fragment. The configuration lifetime (10 s) is far
++    /// away, so the cause is the assembly deadline itself.
++    #[test]
++    fn owner_idle_deadline_is_absolute_and_replaced_per_assembly() {
++        let real = Duration::from_millis(MAX_ASSEMBLY_MILLIS / IDLE_SCALE);
++        // The reader wakes every 100 ms, so detection may lag by one wake.
++        let slack = Duration::from_millis(1_200);
++        type Drive = fn(&mut Connection, Duration) -> std::time::Instant;
++        let cases: [(&str, Drive, &str); 5] = [
++            // Silence: nothing after the first fragment.
++            (
++                "silent",
++                |peer, _| {
++                    let (first, _) = version_fragments();
++                    peer.send(&first).unwrap();
++                    let start = std::time::Instant::now();
++                    assert!(peer.recv().is_err(), "silent: nothing answered");
++                    start
++                },
++                "split assembly timeout",
++            ),
++            // Ordinary, answered traffic every 50 ms cannot postpone it.
++            (
++                "ordinary_traffic",
++                |peer, real| {
++                    let (first, _) = version_fragments();
++                    peer.send(&first).unwrap();
++                    let start = std::time::Instant::now();
++                    while start.elapsed() < real * 10 {
++                        std::thread::sleep(Duration::from_millis(50));
++                        if peer.send(&wire_payload("neoforge:grant", vec![1])).is_err() {
++                            break;
++                        }
++                        match peer.recv() {
++                            Ok(_) => continue,
++                            Err(_) => break,
++                        }
++                    }
++                    start
++                },
++                "split assembly timeout",
++            ),
++            // Further (middle) fragments of the same assembly cannot either.
++            (
++                "more_fragments",
++                |peer, real| {
++                    let (first, _) = version_fragments();
++                    peer.send(&first).unwrap();
++                    let start = std::time::Instant::now();
++                    while start.elapsed() < real * 10 {
++                        std::thread::sleep(Duration::from_millis(50));
++                        let middle = wire_payload(ordered_owner::SPLIT_CHANNEL, fragment(0, &[0]));
++                        if peer.send(&middle).is_err() {
++                            break;
++                        }
++                    }
++                    assert!(peer.recv().is_err(), "more_fragments: nothing answered");
++                    start
++                },
++                "split assembly timeout",
++            ),
++            // A duplicate first fragment is refused, never a restart.
++            (
++                "duplicate_first",
++                |peer, _| {
++                    let (first, _) = version_fragments();
++                    peer.send(&first).unwrap();
++                    let start = std::time::Instant::now();
++                    peer.send(&first).unwrap();
++                    assert!(peer.recv().is_err(), "duplicate_first: nothing answered");
++                    start
++                },
++                "split fragment ordering",
++            ),
++            // Replacement: a completed assembly cancels its deadline; the next
++            // partial assembly expires a full deadline after ITS first fragment.
++            (
++                "replaced",
++                |peer, real| {
++                    let (first, last) = version_fragments();
++                    peer.send(&first).unwrap();
++                    peer.send(&last).unwrap();
++                    expect_custom(peer, "c:version", &[1, 1]);
++                    std::thread::sleep(real * 2 / 3);
++                    peer.send(&first).unwrap();
++                    let start = std::time::Instant::now();
++                    assert!(peer.recv().is_err(), "replaced: nothing answered");
++                    start
++                },
++                "split assembly timeout",
++            ),
++        ];
++        let wires = std::iter::once(Wire::Pipe).chain(TCP_MATRIX);
++        for wire in wires {
++            for (name, drive, expected) in cases {
++                let grant = GrantCell::default();
++                let mut started = None;
++                let (error, (), observed) = run_scripted_case_over(
++                    wire,
++                    grant_script(&grant),
++                    Some(grant.clone()),
++                    Some(Arc::new(ScaledSplit)),
++                    Duration::from_secs(10),
++                    |peer| {
++                        set_grant(peer, 1);
++                        let start = drive(peer, real);
++                        started = Some(start.elapsed());
++                    },
++                );
++                let observed_after = started.unwrap();
++                eprintln!("idle-deadline {wire:?} {name} ({observed_after:?}): {error}");
++                assert!(error.contains(expected), "{wire:?} {name}: {error}");
++                assert!(!error.contains("lifetime"), "{wire:?} {name}: {error}");
++                assert!(
++                    !error.contains("required_tasks_pending"),
++                    "{wire:?} {name}: {error}"
++                );
++                if expected == "split assembly timeout" {
++                    // Measured from the assembly's own first fragment: never
++                    // early (not extended backwards by an earlier assembly) and
++                    // never extended by later traffic.
++                    assert!(
++                        observed_after + Duration::from_millis(20) >= real,
++                        "{wire:?} {name}: expired early after {observed_after:?}"
++                    );
++                    assert!(
++                        observed_after < real + slack,
++                        "{wire:?} {name}: extended to {observed_after:?}"
++                    );
++                } else {
++                    assert!(observed_after < real, "{wire:?} {name}: {observed_after:?}");
++                }
++                let received = observed.received.lock().unwrap();
++                let versions = received.iter().filter(|(c, _)| c == "c:version").count();
++                drop(received);
++                assert_eq!(
++                    versions,
++                    usize::from(name == "replaced"),
++                    "{wire:?} {name}: only a completed assembly is dispatched"
++                );
++                assert!(!bridge_saw_split(&observed), "{wire:?} {name}: no raw fragment");
++            }
 +        }
 +    }
 +

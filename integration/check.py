@@ -205,6 +205,23 @@ def main():
                 # transport setup (with an external socket clone kept alongside).
                 self.assertIn('configured_pair_with_external(wire)', owner_tests)
                 self.assertIn('let (client, peer, _external) = configured_pair_with_external(wire);', owner_tests)
+            def test_idle_deadline_is_absolute_and_replaced_per_assembly(self):
+                # Idle deadline row: the real reassembler's absolute assembly
+                # deadline fires on the actual configure route with no further
+                # packet, ordinary traffic/fragments cannot extend it, and the
+                # read-timeout wake drives it.
+                self.assertIn('fn owner_idle_deadline_is_absolute_and_replaced_per_assembly()', owner_tests)
+                case = owner_tests[owner_tests.index('fn owner_idle_deadline_is_absolute'):]
+                case = case[:case.index('/// Terminal cleanup row')]
+                for name in ('silent', 'ordinary_traffic', 'more_fragments', 'duplicate_first', 'replaced'):
+                    self.assertIn(f'"{name}",', case)
+                self.assertIn('std::iter::once(Wire::Pipe).chain(TCP_MATRIX)', case)
+                self.assertIn('"split assembly timeout"', case)
+                self.assertIn('Box::new(ScaledReassembly(Reassembler::new()))', owner_tests)
+                self.assertIn('MAX_ASSEMBLY_MILLIS', owner_tests)
+                self.assertIn('.set_read_timeout(Some(Duration::from_millis(100)))', net)
+                self.assertIn('format!("configuration/idle: {error}")', net)
+                self.assertIn('// Ordinary traffic cannot postpone the absolute assembly deadline.\n        self.poll_idle()?;', owner_src)
             def test_terminal_cleanup_matrix_closes_external_socket(self):
                 # Terminal cleanup row: every failure class over the TCP matrix
                 # ends in one cause, and the shared harness proves an externally
