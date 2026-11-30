@@ -1,3 +1,65 @@
+# Owner increment — terminal cleanup matrix with externally owned sockets (local checks passed; hosted validation pending; no points)
+
+Continues code 77ba6dee048cda775002eda515c6ab7c69ca2067 (hosted run
+46322056564 PASSED) and evidence HEAD c0a1ab7. It covers the "Terminal cleanup"
+row of the acceptance matrix in docs/ordered-connection-owner.md: malformed,
+unsupported, admission/dispatch/write, timeout and phase failures revoke grants,
+reset Loader/content and close the actual transport, including externally owned
+detached sockets, with one terminal cause and no later success or
+acknowledgement.
+
+- `ordered_owner_tests::configured_pair_with_external` keeps an externally owned
+  clone (`try_clone`) of the client's TCP socket. `run_scripted_case_over` now
+  checks it after EVERY TCP case: once the engine fails, the external handle
+  must drain at most what the kernel had already queued and then reach
+  end-of-stream or an error (never a read timeout), and a write through it must
+  be refused. Every existing TCP regression is therefore also an
+  external-socket regression.
+- The new regression is
+  `owner_terminal_cleanup_matrix_closes_external_socket_with_one_cause`. It
+  runs the real `configure_with_profile` over every compression on/off ×
+  encryption on/off cell for seven failure classes, each with its exact
+  terminal cause: unsupported task (`unsupported_test_task`), malformed split
+  marker (`split marker`), split under a serverbound-only grant
+  (`split_not_negotiated`), reply admission (`reply_split_not_negotiated`),
+  bridge-produced raw fragment on the write path (`raw_split_reply`), grant
+  revoked mid-assembly (`split_grant_revoked_during_assembly`) and the
+  absolute lifetime with a partial assembly (`configuration lifetime
+  exceeded`). Each case must fail before the finish (never
+  `required_tasks_pending`). The ordinary packet the server sends right after
+  the failure must never be dispatched or answered. The bridge must be started
+  and reset exactly once and must never see a raw fragment. The epoch must
+  leave no Horizon acceptance, and the actual transport, the shared writer and
+  the external socket must all be closed. All 28 cases fail promptly (about
+  20 ms each; 1.7 s for the lifetime cases).
+- Linux keeps a socket's receive queue across `shutdown(Both)`. An external
+  clone can therefore still read bytes that were already queued before it sees
+  end-of-stream. The harness drains them, bounded, instead of treating them as
+  an open transport.
+
+check.py gained `test_terminal_cleanup_matrix_closes_external_socket`, for 12
+structure tests. Driver minimum: ordered-owner 42 → 43. Negative checks on the
+worker are in integration/local-negative-terminal-cleanup.txt.
+- The test FAILS when the transport guard is disabled, and when it shuts down
+  only the reader borrow.
+- Two mutations are recorded honestly as NOT detected:
+  - Removing only the reader shutdown: the writer's `Shutdown::Both` closes the
+    same TCP socket.
+  - Making `terminate` reset the bridge lazily: `Drop` still resets it exactly
+    once before the configure call returns.
+
+This change is defensive. While the configuration finish refusal stays, no
+explicit-profile connection reaches play, so it is not a joining path and earns
+no points. The remaining `owner` work is play-dependent and is blocked by the
+finish gate, which stays in place without approval: split routing in play (both
+directions), play-phase connection-wide accounting and generic prepared jobs
+beyond configuration. Profile-retaining reconnect after transfer stays refused.
+**32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
+opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
+schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — split over TCP compression × encryption matrix (hosted validation PASSED; no points)
 
 Continues code bc7d73d6f469474ffeb798fcdc4658ad274754f6 (hosted run

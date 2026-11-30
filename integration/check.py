@@ -201,7 +201,24 @@ def main():
                 case = owner_tests[owner_tests.index('fn owner_split_both_directions_over_tcp'):]
                 self.assertIn('for wire in TCP_MATRIX', case)
                 self.assertIn('run_scripted_case_over(', case)
-                self.assertIn('configured_pair_over(wire)', owner_tests)
+                # The harness builds every TCP pair through configured_pair_over's
+                # transport setup (with an external socket clone kept alongside).
+                self.assertIn('configured_pair_with_external(wire)', owner_tests)
+                self.assertIn('let (client, peer, _external) = configured_pair_with_external(wire);', owner_tests)
+            def test_terminal_cleanup_matrix_closes_external_socket(self):
+                # Terminal cleanup row: every failure class over the TCP matrix
+                # ends in one cause, and the shared harness proves an externally
+                # owned clone of the socket is closed, not just the engine's own.
+                self.assertIn('fn owner_terminal_cleanup_matrix_closes_external_socket_with_one_cause()', owner_tests)
+                case = owner_tests[owner_tests.index('fn owner_terminal_cleanup_matrix_closes'):]
+                case = case[:case.index('\n    }\n}\n')]
+                for name in ('unsupported', 'malformed', 'unnegotiated', 'admission', 'raw_write', 'revoked', 'timeout'):
+                    self.assertIn(f'"{name}",', case)
+                self.assertIn('for wire in TCP_MATRIX', case)
+                self.assertIn('assert_external_socket_closed(external, wire)', owner_tests)
+                self.assertIn('fn configured_pair_with_external(', owner_tests)
+                self.assertIn('self.reader.shutdown();', net)
+                self.assertIn('enabled: early_profile.is_some(),', net)
             def test_opt_in_and_offer_suppression(self):
                 self.assertIn('if early_profile.is_none()\n        && payloads.local.has_mod_declarations()', net)
                 self.assertIn('early_profile: Option<early_configuration::Profile>', net)

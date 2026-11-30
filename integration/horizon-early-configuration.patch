@@ -2633,7 +2633,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,2636 @@
+@@ -0,0 +1,2827 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -2731,6 +2731,17 @@ new file mode 100644
 +];
 +
 +fn configured_pair_over(wire: Wire) -> (Connection, Connection) {
++    let (client, peer, _external) = configured_pair_with_external(wire);
++    (client, peer)
++}
++
++/// [`configured_pair_over`] plus, over TCP, an externally owned clone of the
++/// client's socket taken before the engine sees it (as a UI cancel handle or
++/// a detached poller would hold). Terminal cleanup must close it too.
++fn configured_pair_with_external(
++    wire: Wire,
++) -> (Connection, Connection, Option<std::net::TcpStream>) {
++    let mut external = None;
 +    let (mut client, mut peer) = match wire {
 +        Wire::Pipe => {
 +            let (a, b) = horizon_protocol::connection::Pipe::pair();
@@ -2743,6 +2754,7 @@ new file mode 100644
 +            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
 +            let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
 +            let (server, _) = listener.accept().unwrap();
++            external = Some(stream.try_clone().unwrap());
 +            let mut client = Connection::from_stream(stream).unwrap();
 +            let mut peer = Connection::from_stream(server).unwrap();
 +            // Bounded from the first read: a transform mismatch between the
@@ -2782,7 +2794,7 @@ new file mode 100644
 +        .send(&login::Serverbound::LoginAcknowledged(Empty).encode())
 +        .unwrap();
 +    peer.recv().unwrap();
-+    (client, peer)
++    (client, peer, external)
 +}
 +
 +/// The bytes a 1.21.1 server sends for a clientbound packet: the pinned body
@@ -3660,6 +3672,142 @@ new file mode 100644
 +                ["neoforge:grant", "c:version", "neoforge:big", "c:version"],
 +                "{wire:?}: each original dispatched exactly once, in order"
 +            );
++        }
++    }
++
++    /// Terminal cleanup row: every failure class on the actual configure route,
++    /// over real TCP with compression off/on x encryption off/on, ends in ONE
++    /// terminal cause. The bridge is reset once, the epoch leaves no Horizon
++    /// acceptance, the actual transport AND an externally owned clone of the
++    /// socket are closed (checked by [`run_scripted_case_over`]), no reply or
++    /// acknowledgement follows the failure, and an ordinary packet the server
++    /// sent right behind the failing one is never dispatched.
++    #[test]
++    fn owner_terminal_cleanup_matrix_closes_external_socket_with_one_cause() {
++        type Trigger = fn(&mut Connection);
++        let cases: [(&str, u8, Duration, Trigger, &str); 7] = [
++            // Unsupported task: the host bridge refuses the payload.
++            (
++                "unsupported",
++                0,
++                Duration::from_secs(10),
++                |peer| {
++                    peer.send(&wire_payload("neoforge:unknown", vec![0]))
++                        .unwrap();
++                },
++                "unsupported_test_task",
++            ),
++            // Malformed split: a fragment with an invalid marker.
++            (
++                "malformed",
++                1,
++                Duration::from_secs(10),
++                |peer| {
++                    peer.send(&wire_payload(
++                        ordered_owner::SPLIT_CHANNEL,
++                        fragment(9, &[2]),
++                    ))
++                    .unwrap();
++                },
++                "split marker",
++            ),
++            // Wrong direction: split ingress under a serverbound-only grant.
++            (
++                "unnegotiated",
++                2,
++                Duration::from_secs(10),
++                |peer| {
++                    let (first, _) = version_fragments();
++                    peer.send(&first).unwrap();
++                },
++                "split_not_negotiated",
++            ),
++            // Admission: an over-limit reply without a serverbound grant.
++            (
++                "admission",
++                1,
++                Duration::from_secs(10),
++                |peer| {
++                    peer.send(&wire_payload("neoforge:big", vec![9])).unwrap();
++                },
++                "reply_split_not_negotiated",
++            ),
++            // Write path: a bridge-produced raw fragment is never written.
++            (
++                "raw_write",
++                3,
++                Duration::from_secs(10),
++                |peer| {
++                    peer.send(&wire_payload("neoforge:raw", vec![0])).unwrap();
++                },
++                "raw_split_reply",
++            ),
++            // Revocation mid-assembly: the partial assembly cannot complete.
++            (
++                "revoked",
++                3,
++                Duration::from_secs(10),
++                |peer| {
++                    let (first, _) = version_fragments();
++                    peer.send(&first).unwrap();
++                    peer.send(&wire_payload("neoforge:grant", vec![0])).unwrap();
++                },
++                "split_grant_revoked_during_assembly",
++            ),
++            // Timeout: a pending partial assembly and no further traffic end
++            // at the absolute configuration lifetime.
++            (
++                "timeout",
++                1,
++                Duration::from_millis(1_500),
++                |peer| {
++                    let (first, _) = version_fragments();
++                    peer.send(&first).unwrap();
++                    std::thread::sleep(Duration::from_millis(1_700));
++                },
++                "configuration lifetime exceeded",
++            ),
++        ];
++        for wire in TCP_MATRIX {
++            for (name, g, lifetime, trigger, expected) in cases {
++                let grant = GrantCell::default();
++                let started = std::time::Instant::now();
++                let (error, (), observed) = run_scripted_case_over(
++                    wire,
++                    big_script(&grant),
++                    Some(grant.clone()),
++                    Some(Arc::new(SplitBoth(real_splitter))),
++                    lifetime,
++                    |peer| {
++                        if g != 0 {
++                            set_grant(peer, g);
++                        }
++                        trigger(peer);
++                        // An ordinary packet right behind the failure. The
++                        // socket may already be closed; either way it must
++                        // never be dispatched or answered.
++                        let _ = peer.send(&wire_payload("c:version", vec![1, 1]));
++                        assert!(peer.recv().is_err(), "{wire:?} {name}: no reply or ack");
++                    },
++                );
++                eprintln!("terminal-cleanup {wire:?} {name} ({:?}): {error}", started.elapsed());
++                assert!(!error.is_empty(), "{wire:?} {name}: a terminal cause");
++                assert!(
++                    !error.contains("required_tasks_pending"),
++                    "{wire:?} {name}: failed before finish, not at it: {error}"
++                );
++                assert!(error.contains(expected), "{wire:?} {name}: {error}");
++                let received = observed.received.lock().unwrap();
++                assert!(
++                    !received.iter().any(|(c, _)| c == "c:version"),
++                    "{wire:?} {name}: nothing dispatched after the failure: {received:?}"
++                );
++                drop(received);
++                assert!(
++                    !bridge_saw_split(&observed),
++                    "{wire:?} {name}: no raw fragment"
++                );
++            }
 +        }
 +    }
 +}
@@ -5041,7 +5189,7 @@ new file mode 100644
 +    };
 +    let payloads =
 +        crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
-+    let (client, mut peer_conn) = configured_pair_over(wire);
++    let (client, mut peer_conn, external) = configured_pair_with_external(wire);
 +    let (mut reader, writer) = client.split();
 +    let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
 +    peer_conn
@@ -5091,12 +5239,55 @@ new file mode 100644
 +        }),
 +    };
 +    assert!(closed, "terminal transport, not just a read timeout");
++    if let Some(external) = external {
++        assert_external_socket_closed(external, wire);
++    }
 +    assert!(writer.lock().unwrap().as_ref().unwrap().send(&[0]).is_err());
 +    assert!(payloads.epoch().is_none());
 +    assert_eq!(observed.starts.load(Ordering::Relaxed), 1);
 +    assert_eq!(observed.resets.load(Ordering::Relaxed), 1);
 +    std::fs::remove_dir_all(root).unwrap();
 +    (error, out, observed)
++}
++
++/// The externally owned handle shares the physical socket the engine shut
++/// down. Bytes the kernel had already queued may still be drained (Linux keeps
++/// the receive queue across `shutdown`), but the read side then ends in
++/// end-of-stream or an error, never a wait for more traffic (a timeout), and
++/// the handle cannot write.
++fn assert_external_socket_closed(mut external: std::net::TcpStream, wire: Wire) {
++    use std::io::{Read, Write};
++    external
++        .set_read_timeout(Some(Duration::from_secs(2)))
++        .unwrap();
++    let mut buffer = [0u8; 4096];
++    let mut drained = 0usize;
++    loop {
++        match external.read(&mut buffer) {
++            Ok(0) => break,
++            Ok(n) => {
++                drained += n;
++                assert!(
++                    drained <= 1_048_576,
++                    "{wire:?}: external handle keeps receiving after terminal cleanup"
++                );
++            }
++            Err(error) => {
++                assert!(
++                    !matches!(
++                        error.kind(),
++                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
++                    ),
++                    "{wire:?}: external handle left open (read timed out after {drained} queued bytes)"
++                );
++                break;
++            }
++        }
++    }
++    assert!(
++        external.write_all(&[0]).is_err(),
++        "{wire:?}: external handle can still write after terminal cleanup"
++    );
 +}
 +
 +#[test]

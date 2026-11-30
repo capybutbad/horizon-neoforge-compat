@@ -1,3 +1,16 @@
+# Owner increment — terminal cleanup matrix with externally owned sockets (local checks passed; hosted validation pending; no points)
+
+Every failure class (unsupported, malformed, unnegotiated, admission, raw write,
+revocation, lifetime) now runs on the actual configure route over real TCP for
+every compression × encryption cell. Each ends in one exact terminal cause, with
+nothing dispatched or answered afterwards and one bridge reset. The transport,
+the shared writer and an externally owned clone of the socket are all closed.
+43 ordered-owner tests. See NEXT_AGENT.md.
+ NOT full owner completion. **32/100; CANNOT JOIN.** All
+finish gates and default opt-outs remain.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — split over TCP compression × encryption matrix (hosted validation PASSED; no points)
 
 Both split directions now run on the actual configure route over real TCP for
