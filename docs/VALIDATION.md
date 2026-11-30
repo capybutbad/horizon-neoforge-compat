@@ -1,4 +1,4 @@
-# Owner increment — idle deadline is absolute on the actual route (local verification; hosted pending; no points)
+# Owner increment — idle deadline is absolute on the actual route (hosted validation PASSED; no points)
 
 On the actual configure route (pipe and every TCP compression × encryption
 cell), a partial split assembly now provably expires at the real reassembler's
@@ -6,7 +6,7 @@ absolute deadline with no further packet. Ordinary traffic, more fragments and
 duplicate first fragments cannot extend it, and each new assembly gets its own
 deadline. The clock is scaled ×100 in the test; the arithmetic is production.
 44 ordered-owner tests. See NEXT_AGENT.md.
- NOT full owner completion. **32/100; CANNOT JOIN.** All
+Hosted run 46344680011 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46344680011) PASSED at exact source 4a2aa579992cb0854b2159b04a10ffad3da3966a (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 5007592b31f8d08593230b9f0dfadae5394a69b8be29e2dd3770f23f448de15d. Retained integration/hosted-46344680011-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 19 companion / 10 early configuration / 44 ordered-owner (including owner_idle_deadline_is_absolute_and_replaced_per_assembly ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 13 patch structure tests and full-driver passed. Progress metadata runs 46344680048 (push) and 46344686817 (PR) also passed. NOT full owner completion. **32/100; CANNOT JOIN.** All
 finish gates and default opt-outs remain.
 
 --- Prior checkpoint follows ---

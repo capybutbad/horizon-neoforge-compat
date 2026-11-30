@@ -1,4 +1,4 @@
-# Owner increment — idle deadline is absolute on the actual route (local verification; hosted pending; no points)
+# Owner increment — idle deadline is absolute on the actual route (hosted validation PASSED; no points)
 
 Continues code de99bd3ae2b5d81fe8e8e33920bb763d8ad7da82 (hosted run
 46332671196 PASSED) and evidence HEAD 99850ae. It covers the "Idle deadline"
@@ -51,7 +51,7 @@ beyond configuration. Profile-retaining reconnect after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
 schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
-
+Hosted run 46344680011 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46344680011) PASSED at exact source 4a2aa579992cb0854b2159b04a10ffad3da3966a (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 5007592b31f8d08593230b9f0dfadae5394a69b8be29e2dd3770f23f448de15d. Retained integration/hosted-46344680011-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 19 companion / 10 early configuration / 44 ordered-owner (including owner_idle_deadline_is_absolute_and_replaced_per_assembly ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 13 patch structure tests and full-driver passed. Progress metadata runs 46344680048 (push) and 46344686817 (PR) also passed.
 --- Prior checkpoint follows ---
 
 # Owner increment — terminal cleanup matrix with externally owned sockets (hosted validation PASSED; no points)
