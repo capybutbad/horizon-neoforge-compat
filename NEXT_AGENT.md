@@ -1,3 +1,21 @@
+# Configuration task audit (documentation only; no points)
+
+docs/configuration-task-audit.md audits the exact NeoForge 21.1.248 configuration
+task graph from the pinned sources artifact. It reconciles every owner
+acceptance row with retained actual-route tests and negatives, listing the
+undetected ones, and prepares the conditional-barrier milestone without acting
+on it.
+
+Key finding: CheckExtensibleEnums always sends `neoforge:extensible_enum_data`
+to NEOFORGE-type connections, and this client refuses it as an unsupported task.
+So even a loader-only configuration cannot complete. That stays true
+independently of the finish gate. The safe next step needs no gate decision: the
+`tasks/enums` row (bounded codec, Java differential, explicit-inventory equality
+task, off by default). No code, gate, opt-out or tracker status changed.
+**32/100; CANNOT JOIN.**
+
+--- Prior checkpoint follows ---
+
 # Owner increment — idle deadline is absolute on the actual route (hosted validation PASSED; no points)
 
 Continues code de99bd3ae2b5d81fe8e8e33920bb763d8ad7da82 (hosted run
