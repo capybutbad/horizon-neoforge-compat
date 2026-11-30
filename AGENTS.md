@@ -1,4 +1,4 @@
-# Owner increment — terminal cleanup matrix with externally owned sockets (local checks passed; hosted validation pending; no points)
+# Owner increment — terminal cleanup matrix with externally owned sockets (hosted validation PASSED; no points)
 
 Continues code 77ba6dee048cda775002eda515c6ab7c69ca2067 (hosted run
 46322056564 PASSED) and evidence HEAD c0a1ab7. It covers the "Terminal cleanup"
@@ -57,7 +57,7 @@ beyond configuration. Profile-retaining reconnect after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
 schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
-
+Hosted run 46332671196 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46332671196) PASSED at exact source de99bd3ae2b5d81fe8e8e33920bb763d8ad7da82 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 85819e708889052bd19757942aa096ac86f02a6168667a5b292f215c4c1d19f4. Retained integration/hosted-46332671196-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 19 companion / 10 early configuration / 43 ordered-owner (including owner_terminal_cleanup_matrix_closes_external_socket_with_one_cause ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 12 patch structure tests and full-driver passed. Progress metadata runs 46332671189 (push) and 46332677019 (PR) also passed.
 --- Prior checkpoint follows ---
 
 # Owner increment — split over TCP compression × encryption matrix (hosted validation PASSED; no points)

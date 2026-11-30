@@ -1,4 +1,4 @@
-# Owner increment — terminal cleanup matrix with externally owned sockets (local checks passed; hosted validation pending; no points)
+# Owner increment — terminal cleanup matrix with externally owned sockets (hosted validation PASSED; no points)
 
 Every failure class (unsupported, malformed, unnegotiated, admission, raw write,
 revocation, lifetime) now runs on the actual configure route over real TCP for
@@ -6,7 +6,7 @@ every compression × encryption cell. Each ends in one exact terminal cause, wit
 nothing dispatched or answered afterwards and one bridge reset. The transport,
 the shared writer and an externally owned clone of the socket are all closed.
 43 ordered-owner tests. See NEXT_AGENT.md.
- NOT full owner completion. **32/100; CANNOT JOIN.** All
+Hosted run 46332671196 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46332671196) PASSED at exact source de99bd3ae2b5d81fe8e8e33920bb763d8ad7da82 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 85819e708889052bd19757942aa096ac86f02a6168667a5b292f215c4c1d19f4. Retained integration/hosted-46332671196-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 19 companion / 10 early configuration / 43 ordered-owner (including owner_terminal_cleanup_matrix_closes_external_socket_with_one_cause ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 12 patch structure tests and full-driver passed. Progress metadata runs 46332671189 (push) and 46332677019 (PR) also passed. NOT full owner completion. **32/100; CANNOT JOIN.** All
 finish gates and default opt-outs remain.
 
 --- Prior checkpoint follows ---
