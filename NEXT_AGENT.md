@@ -1,3 +1,37 @@
+# Test-only play — GOAL.md step 3 (local checks; no points)
+
+Continues aea7f91 (step 2, on top of PR #5 f0762ee, both unmerged when this
+was written). Implements GOAL.md step 3 without touching production
+behaviour. See docs/TEST_ONLY_PLAY.md.
+
+- Core (e3652b5): `Loader::finish_test_profile_configuration` and
+  `State::Play` exist only with the off-by-default `test-profile` feature,
+  and only for the stock test-profile loader. Every stock task must be
+  checked first. Production `finish_configuration` still always refuses.
+- Engine patch and companion: `Profile::with_test_only_play`, the
+  continue-to-play branch, `TestPlayFactory` and `stock_script` are all
+  `cfg(test)`. The latch `modded_play_boundary_not_implemented` is
+  byte-identical, and non-test builds hit `unreachable!` past a successful
+  owner finish. `check_full.py` enables the core feature only through a
+  client dev-dependency and checks `cargo tree` normal versus dev edges.
+- A scripted stock 21.1.248 peer drives the actual `run` entry point over
+  TCP through every supported stock task and into the actual play loop:
+  `Joined`, a play keepalive answered, then the server's disconnect. Without
+  the engine opt-in, or with the production factory, the same peer is
+  refused before any acknowledgement.
+- Local evidence: docs/validation-test-only-play-local.txt.
+  - Rust 1.97.0 on a 4-CPU/8 GB worker.
+  - A fresh full `check_full.py` run of the exact pin, plus check.py,
+    check_bridge.py, Python unittests and the core suite.
+  - Three mutations, each failing the new tests.
+  - No hosted run of this source yet.
+
+Next: GOAL.md step 4, the plug. **32/100; CANNOT JOIN.** Commit footer:
+`AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
+
 # Stock configuration on the test profile — GOAL.md step 2 (local checks; no points)
 
 Continues f0762ee (step 1, PR #5, unmerged when this was written). Implements
