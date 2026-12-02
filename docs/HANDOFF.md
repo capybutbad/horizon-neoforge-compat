@@ -1,3 +1,14 @@
+# Product goal — read ../GOAL.md first
+
+../GOAL.md supersedes the handoff below where they conflict. The product is a
+Horizon client connection to NeoForge 21.1.248 and a stable plug for later
+mod rewrites. Do not rewrite Create, Ponder, or Sable here. Do not put a
+helper mod on the user's server. Tests may enter play; the production client
+keeps both finish refusals until that file's exit checklist is proven.
+**Still cannot join.**
+
+--- Prior checkpoint follows ---
+
 # Continuation evidence (2026-11-27)
 
 Continues existing draft PR #1 from verified remote head
