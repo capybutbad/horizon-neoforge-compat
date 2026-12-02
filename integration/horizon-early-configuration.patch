@@ -2758,7 +2758,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,3876 @@
+@@ -0,0 +1,4012 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -6361,10 +6361,19 @@ new file mode 100644
 +            decode_errors: Vec<String>,
 +            login_player: Option<i32>,
 +            first_chunk: Option<(i32, i32)>,
-+            /// AddEntity (entity id, pinned entity type id).
-+            entities: Vec<(i32, i32)>,
-+            /// UpdateAttributes: (entity id, pinned attribute ids as delivered).
-+            attributes: Vec<(i32, Vec<i32>)>,
++            /// AddEntity (entity id, pinned entity type id, position).
++            entities: Vec<(i32, i32, [f64; 3])>,
++            /// UpdateAttributes: (entity id, (pinned attribute id as delivered, base)).
++            attributes: Vec<(i32, Vec<(i32, f64)>)>,
++            /// Chunk (0, 0), section 0 (y -64..-49): the column at x 0 z 0 as
++            /// pinned state ids, and whether all 256 columns equal it.
++            chunk_column: Option<(Vec<i32>, bool)>,
++            /// BlockUpdate: (position, pinned state id).
++            block_updates: Vec<([i32; 3], i32)>,
++            /// Event::Bundle groups seen (their packets are tallied too).
++            bundles: usize,
++            /// Items in slots: (container, slot, pinned item id, count).
++            slots: Vec<(i32, i32, i32, i32)>,
 +            /// ContainerSetContent: (container, slots, non-empty slots).
 +            containers: Vec<(i32, usize, usize)>,
 +            unknown_ids: std::collections::BTreeSet<i32>,
@@ -6380,20 +6389,48 @@ new file mode 100644
 +                match event {
 +                    Event::Joined { .. } => self.joined = true,
 +                    Event::DecodeError(error) => self.decode_errors.push(error),
++                    // A server bundle (an entity's spawn travels in one) arrives whole.
++                    Event::Bundle(events) => {
++                        self.bundles += 1;
++                        for event in events.into_vec() {
++                            self.take(event);
++                        }
++                    }
 +                    Event::Packet(packet) => {
 +                        *self.counts.entry(packet.name()).or_default() += 1;
 +                        match *packet {
 +                            play::Clientbound::Login(l) => self.login_player = Some(l.player_id),
 +                            play::Clientbound::LevelChunkWithLight(c) => {
 +                                self.first_chunk.get_or_insert((c.x, c.z));
++                                if (c.x, c.z) == (0, 0) && self.chunk_column.is_none() {
++                                    self.chunk_column = Some(section_zero_column(&c.chunk));
++                                }
 +                            }
-+                            play::Clientbound::AddEntity(e) => self.entities.push((e.id, e.kind)),
-+                            play::Clientbound::UpdateAttributes(a) => self
-+                                .attributes
-+                                .push((a.id, a.values.iter().map(|v| v.attribute).collect())),
++                            play::Clientbound::AddEntity(e) => {
++                                self.entities.push((e.id, e.kind, e.position))
++                            }
++                            play::Clientbound::UpdateAttributes(a) => self.attributes.push((
++                                a.id,
++                                a.values.iter().map(|v| (v.attribute, v.base)).collect(),
++                            )),
++                            play::Clientbound::BlockUpdate(b) => {
++                                self.block_updates.push((b.pos, b.state))
++                            }
++                            play::Clientbound::ContainerSetSlot(c) => {
++                                if let Some(item) = &c.item {
++                                    self.slots
++                                        .push((c.container, c.slot.into(), item.item, item.count));
++                                }
++                            }
 +                            play::Clientbound::ContainerSetContent(c) => {
 +                                let filled = c.items.iter().filter(|i| i.is_some()).count();
 +                                self.containers.push((c.container, c.items.len(), filled));
++                                for (slot, item) in c.items.iter().enumerate() {
++                                    if let Some(item) = item {
++                                        self.slots
++                                            .push((c.container, slot as i32, item.item, item.count));
++                                    }
++                                }
 +                            }
 +                            play::Clientbound::Unknown(id, _) => {
 +                                self.unknown_ids.insert(id);
@@ -6440,6 +6477,24 @@ new file mode 100644
 +                    _ => {}
 +                }
 +            }
++        }
++
++        /// Section 0 of a delivered (pinned) chunk: column x 0 z 0 bottom up,
++        /// and whether every column of the section equals it.
++        fn section_zero_column(chunk: &horizon_protocol::chunk::ChunkData) -> (Vec<i32>, bool) {
++            let bits = horizon_protocol::adapter::ServerVersion::V1_21_1
++                .ids()
++                .unwrap()
++                .state_bits()
++                .1;
++            let mut r = horizon_protocol::buf::Reader::new(&chunk.buffer);
++            let Ok(section) = horizon_protocol::chunk::Section::read(&mut r, bits, 0) else {
++                return (Vec::new(), false);
++            };
++            let at = |x: usize, y: usize, z: usize| section.states.get((y * 16 + z) * 16 + x);
++            let column: Vec<i32> = (0..16).map(|y| at(0, y, 0)).collect();
++            let uniform = (0..16).all(|x| (0..16).all(|z| (0..16).all(|y| at(x, y, z) == column[y])));
++            (column, uniform)
 +        }
 +
 +        /// The actual `run` against `addr` for `stay`, then a client-side close.
@@ -6563,6 +6618,81 @@ new file mode 100644
 +            (result, elapsed, tally, command_sent)
 +        }
 +
++        /// HORIZON_WORLD_EXPECT=content: the operator's console, after the join,
++        /// ran exactly (tests/loopback/OPERATOR.md, step 6 content):
++        ///   setblock 3 -60 3 minecraft:gold_block
++        ///   summon minecraft:pig 5.5 -60 5.5 {NoAI:1b}
++        ///   give Tester minecraft:crafting_table 3
++        ///   attribute Tester minecraft:player.sneaking_speed base set 0.45
++        /// Raw 1.21.1 ids are from that server jar's own data reports
++        /// (`--reports`, 1.21.1): states bedrock 79, dirt 10, grass_block
++        /// snowy=false 9, gold_block 2091; attribute player.sneaking_speed 25.
++        /// The pinned item and entity ids are Horizon's own pinned constants
++        /// (horizon-protocol adapter/pinned_ids.rs): CRAFTING_TABLE 405, PIG 101,
++        /// independent of the 1.21.1 tables. Pinned block states and attributes
++        /// have no such independent table here: they are checked through the
++        /// adapter's 1.21.1 runs (up of the report id), so a wrong run would
++        /// pass for them.
++        fn expect_stock_content(tally: &WorldTally) {
++            let ids = horizon_protocol::adapter::ServerVersion::V1_21_1.ids().unwrap();
++            let state = |raw: i32| ids.block_state.up(raw).unwrap();
++            let (bedrock, dirt, grass, air) = (state(79), state(10), state(9), 0);
++            let mut column = vec![bedrock, dirt, dirt, grass];
++            column.extend([air; 12]);
++            assert_eq!(
++                tally.chunk_column,
++                Some((column, true)),
++                "superflat section 0: bedrock, 2 dirt, grass_block, air"
++            );
++            assert!(
++                tally.block_updates.contains(&([3, -60, 3], state(2091))),
++                "gold_block at 3 -60 3: {:?}",
++                tally.block_updates
++            );
++            assert!(
++                tally.slots.iter().any(|&(c, _, item, count)| c == 0 && item == 405 && count == 3),
++                "3 crafting tables in the player inventory: {:?}",
++                tally.slots
++            );
++            assert!(
++                tally
++                    .entities
++                    .iter()
++                    .any(|&(_, kind, p)| kind == 101 && p == [5.5, -60.0, 5.5]),
++                "a pig at 5.5 -60 5.5: {:?}",
++                tally.entities
++            );
++            let sneaking = ids.attribute.up(25).unwrap();
++            assert!(
++                tally
++                    .attributes
++                    .iter()
++                    .any(|(id, v)| *id == tally.login_player.unwrap_or(-1)
++                        && v.contains(&(sneaking, 0.45))),
++                "player.sneaking_speed 0.45 as pinned {sneaking}: {:?}",
++                tally.attributes
++            );
++            // The console also set NeoForge's swim_speed 1.25, nametag_distance 33
++            // and creative_flight 1 (raw 31..33, which the pinned client lacks).
++            // None may arrive under a vanilla attribute's pinned id.
++            for (_, values) in &tally.attributes {
++                for &(id, base) in values {
++                    assert!(
++                        !(id == sneaking && base == 1.25),
++                        "swim_speed delivered as sneaking_speed: {:?}",
++                        tally.attributes
++                    );
++                    assert!(
++                        ![33.0, 1.0].contains(&base)
++                            || ![ids.attribute.up(26).unwrap(), ids.attribute.up(27).unwrap()]
++                                .contains(&id),
++                        "a NeoForge attribute delivered as a vanilla one: {:?}",
++                        tally.attributes
++                    );
++                }
++            }
++        }
++
 +        /// GOAL.md step 6, operator-run only: join an isolated stock NeoForge
 +        /// 21.1.248 loopback test server (no mods, empty flat world) on the
 +        /// test profile, stay HORIZON_WORLD_STAY_SECS (default 40, past two
@@ -6599,7 +6729,10 @@ new file mode 100644
 +            println!("HORIZON_WORLD result={shown} elapsed_ms={}", elapsed.as_millis());
 +            println!("HORIZON_WORLD joined={} login_player={:?} first_chunk={:?}", tally.joined, tally.login_player, tally.first_chunk);
 +            println!("HORIZON_WORLD counts={:?}", tally.counts);
-+            println!("HORIZON_WORLD entities={:?}", tally.entities);
++            println!("HORIZON_WORLD entities={:?} bundles={}", tally.entities, tally.bundles);
++            println!("HORIZON_WORLD chunk_0_0_section_0_column={:?}", tally.chunk_column);
++            println!("HORIZON_WORLD block_updates={:?}", tally.block_updates);
++            println!("HORIZON_WORLD slots={:?}", tally.slots);
 +            println!("HORIZON_WORLD attributes={:?}", tally.attributes);
 +            println!("HORIZON_WORLD containers={:?}", tally.containers);
 +            println!("HORIZON_WORLD unknown_ids={:?}", tally.unknown_ids);
@@ -6619,6 +6752,9 @@ new file mode 100644
 +            assert!(tally.first_chunk.is_some(), "first chunk decoded");
 +            assert!(!tally.commands.is_empty(), "command tree decoded");
 +            assert!(tally.decode_errors.is_empty(), "no decode errors");
++            if std::env::var("HORIZON_WORLD_EXPECT").as_deref() == Ok("content") {
++                expect_stock_content(&tally);
++            }
 +            if command.as_deref() == Some("list") {
 +                assert!(
 +                    command_sent.as_deref().is_some_and(|s| s.ends_with("Ok(())")),
@@ -6935,7 +7071,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-protocol/src/adapter/session.rs
 --- a/crates/horizon-protocol/src/adapter/session.rs
 +++ b/crates/horizon-protocol/src/adapter/session.rs
-@@ -8,12 +8,14 @@
+@@ -8,12 +8,15 @@
  use std::{
      collections::{HashMap, VecDeque},
      sync::{
@@ -6948,11 +7084,12 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
 
  use super::{ServerVersion, translate};
 +
++mod neoforge_attributes;
 +mod neoforge_commands;
  use crate::{
      Result, State,
      buf::{Reader, Writer},
-@@ -42,6 +44,9 @@
+@@ -42,6 +45,9 @@
 
  /// Shared by a connection's reader and writer.
  pub struct Session {
@@ -6962,7 +7099,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
      pub version: ServerVersion,
      /// Dimension of the last play login or respawn, for older packets with only a local block position.
      pub(super) dimension: Mutex<String>,
-@@ -71,9 +76,63 @@
+@@ -71,9 +77,63 @@
      pub(super) outgoing: Mutex<Vec<Vec<u8>>>,
  }
 
@@ -7026,7 +7163,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
              version,
              dimension: Mutex::new("minecraft:overworld".into()),
              local_player: Mutex::new(None),
-@@ -103,9 +162,25 @@
+@@ -103,9 +163,25 @@
          from_u8(self.writing.load(Ordering::Acquire))
      }
      fn set_reading(&self, state: State) {
@@ -7052,7 +7189,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          self.writing.store(to_u8(state), Ordering::Release);
      }
 
-@@ -143,6 +218,9 @@
+@@ -143,6 +219,9 @@
      /// A packet the server sent, as the pinned version numbers and lays it out. `None` drops it: Horizon
      /// knows no such packet.
      pub fn clientbound(&self, id: i32, payload: Vec<u8>) -> Result<Option<(i32, Vec<u8>)>> {
@@ -7062,7 +7199,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          let state = self.reading();
          let recipe_book = if self.version.at_most(ServerVersion::V1_20_3) {
              63
-@@ -176,6 +254,17 @@
+@@ -176,6 +255,27 @@
              }
              _ => {}
          }
@@ -7077,13 +7214,36 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
 +        } else {
 +            payload
 +        };
++        // Likewise its own attributes, which would otherwise land on vanilla ones' pinned ids.
++        let payload = if state == State::Play
++            && pinned == ids::play::clientbound::UPDATE_ATTRIBUTES
++            && self.version == ServerVersion::V1_21_1
++            && self.configuration_is_ordered()
++        {
++            self.without_neoforge_attributes(pinned, payload)
++        } else {
++            payload
++        };
          // A packet the translation can't read goes on as it came, as an unknown packet would: Horizon's
          // own reader then skips it or reports it, rather than the connection dropping here.
          let translated = match translate::clientbound(self, state, pinned, &payload) {
-@@ -207,9 +296,26 @@
+@@ -207,9 +307,39 @@
          Ok(translated)
      }
 
++    fn without_neoforge_attributes(&self, pinned: i32, payload: Vec<u8>) -> Vec<u8> {
++        let Some(ids) = self.version.ids() else {
++            return payload;
++        };
++        match neoforge_attributes::without_unmapped(ids, pinned, &payload) {
++            Ok(Some(kept)) => kept,
++            Ok(None) => payload,
++            Err(e) => {
++                log::warn!("Horizon: attributes not filtered: {e}; the packet goes on as sent");
++                payload
++            }
++        }
++    }
 +    fn without_neoforge_arguments(&self, payload: Vec<u8>) -> Vec<u8> {
 +        let Some(ids) = self.version.ids() else {
 +            return payload;
@@ -7107,7 +7267,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          let state = self.writing();
          let mut r = Reader::new(body);
          let id = r.varint()?;
-@@ -240,10 +346,16 @@
+@@ -240,10 +370,16 @@
 
      /// A packet the translation made that Horizon reads next, already in the pinned version's numbering.
      pub fn next_incoming(&self) -> Option<(i32, Vec<u8>)> {
@@ -7124,7 +7284,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          std::mem::take(&mut *self.outgoing.lock().unwrap())
      }
 
-@@ -545,3 +657,90 @@
+@@ -545,3 +681,90 @@
          assert_eq!(sent, vec![49, 7]);
      }
  }
@@ -7213,6 +7373,131 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
 +            )
 +            .unwrap();
 +        assert_eq!(server.recv().unwrap(), (7, vec![0]));
++    }
++}
+diff --git a/crates/horizon-protocol/src/adapter/session/neoforge_attributes.rs b/crates/horizon-protocol/src/adapter/session/neoforge_attributes.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-protocol/src/adapter/session/neoforge_attributes.rs
+@@ -0,0 +1,120 @@
++//! The explicit early profile only: NeoForge 21.1.248's own attributes in a
++//! protocol 767 `update_attributes` packet.
++//!
++//! Vanilla 1.21.1 has 31 attributes (raw 0..=30). NeoForge 21.1.248 adds
++//! `neoforge:swim_speed`, `neoforge:nametag_distance` and
++//! `neoforge:creative_flight` after them (raw 31..=33, observed live). The
++//! pinned client has no such attributes, and the 1.21.1 adapter keeps an
++//! unmapped id as it is, so raw 31..=33 arrived as the pinned ids of
++//! `player.sneaking_speed`, `zombie.spawn_reinforcements` and `step_height`.
++//! A vanilla client never sees them: NeoForge's `VanillaConnectionNetworkFilter`
++//! removes non-vanilla attributes from this packet. [`without_unmapped`] does
++//! the same before the adapter renumbers it.
++use crate::{Result, packets::play};
++
++use super::super::ids::Ids;
++
++/// The packet without attributes the 1.21.1 table does not map.
++/// `Ok(None)`: every attribute is mapped; the payload goes on unchanged.
++pub(super) fn without_unmapped(ids: &'static Ids, pinned_id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
++    // Protocol 767 lays this packet out as the pinned one; only the attribute ids differ.
++    let play::Clientbound::UpdateAttributes(mut packet) = play::Clientbound::decode(pinned_id, payload)?
++    else {
++        return Err(crate::Error::new("not update_attributes"));
++    };
++    let before = packet.values.len();
++    packet.values.retain(|v| ids.attribute.up(v.attribute).is_some());
++    if packet.values.len() == before {
++        return Ok(None);
++    }
++    let body = play::Clientbound::UpdateAttributes(packet).encode();
++    let mut r = crate::buf::Reader::new(&body);
++    r.varint()?;
++    Ok(Some(r.rest().to_vec()))
++}
++
++#[cfg(test)]
++mod neoforge_attribute_tests {
++    use super::super::Session;
++    use super::*;
++    use crate::{State, adapter::ServerVersion, ids::play::clientbound::UPDATE_ATTRIBUTES};
++    use std::sync::atomic::Ordering;
++
++    fn payload(values: &[(i32, f64)]) -> Vec<u8> {
++        let body = play::Clientbound::UpdateAttributes(play::UpdateAttributes {
++            id: 1,
++            values: values
++                .iter()
++                .map(|&(attribute, base)| play::AttributeSnapshot {
++                    attribute,
++                    base,
++                    modifiers: vec![],
++                })
++                .collect(),
++        })
++        .encode();
++        let mut r = crate::buf::Reader::new(&body);
++        r.varint().unwrap();
++        r.rest().to_vec()
++    }
++
++    /// The 1.21.1 packet id that the adapter maps to pinned update_attributes.
++    fn raw_id() -> i32 {
++        (0..256)
++            .find(|&id| ServerVersion::V1_21_1.clientbound_id(State::Play, id) == Some(UPDATE_ATTRIBUTES))
++            .unwrap()
++    }
++
++    fn session(ordered: bool) -> Session {
++        let session = Session::new(ServerVersion::V1_21_1);
++        session.ordered_configuration.store(ordered, Ordering::Release);
++        session.set_reading(State::Play);
++        session.set_writing(State::Play);
++        session
++    }
++
++    fn delivered(ordered: bool, values: &[(i32, f64)]) -> Vec<(i32, f64)> {
++        let (id, body) = session(ordered).clientbound(raw_id(), payload(values)).unwrap().unwrap();
++        let play::Clientbound::UpdateAttributes(p) = play::Clientbound::decode(id, &body).unwrap() else {
++            panic!("expected update_attributes");
++        };
++        p.values.iter().map(|v| (v.attribute, v.base)).collect()
++    }
++
++    fn up(raw: i32) -> i32 {
++        ServerVersion::V1_21_1.ids().unwrap().attribute.up(raw).unwrap()
++    }
++
++    #[test]
++    fn explicit_profile_drops_neoforge_attributes_seen_live() {
++        // As observed: sneaking_speed (raw 25) 0.45, then swim_speed (31) 1.25,
++        // nametag_distance (32) 33 and creative_flight (33) 1.
++        let values = [(25, 0.45), (31, 1.25), (32, 33.0), (33, 1.0)];
++        assert_eq!(delivered(true, &values), [(up(25), 0.45)]);
++    }
++
++    #[test]
++    fn without_the_explicit_profile_the_collision_is_unchanged() {
++        // The route this change leaves alone: raw 31 lands on sneaking_speed's id.
++        let delivered = delivered(false, &[(25, 0.45), (31, 1.25)]);
++        assert_eq!(delivered, [(up(25), 0.45), (31, 1.25)]);
++        assert_eq!(up(25), 31);
++    }
++
++    #[test]
++    fn vanilla_attributes_are_left_byte_identical() {
++        let values: Vec<(i32, f64)> = (0..31).map(|raw| (raw, raw as f64)).collect();
++        let ids = ServerVersion::V1_21_1.ids().unwrap();
++        assert_eq!(without_unmapped(ids, UPDATE_ATTRIBUTES, &payload(&values)).unwrap(), None);
++        let (raw, body) = (raw_id(), payload(&values));
++        assert_eq!(
++            session(true).clientbound(raw, body.clone()).unwrap(),
++            session(false).clientbound(raw, body).unwrap()
++        );
++    }
++
++    #[test]
++    fn only_neoforge_attributes_leave_an_empty_update() {
++        assert_eq!(delivered(true, &[(31, 1.25), (33, 1.0)]), []);
 +    }
 +}
 diff --git a/crates/horizon-protocol/src/adapter/session/neoforge_commands.rs b/crates/horizon-protocol/src/adapter/session/neoforge_commands.rs
