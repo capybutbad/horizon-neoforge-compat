@@ -4,6 +4,7 @@
 use crate::{
     check_baseline,
     codec::{self, CommonRegister, CommonVersion, Id, Phase},
+    extensible_enums::{self, EnumEntry, ExtensibleEnumTask},
     feature_flags::{self, FeatureFlagTask},
     modded::{self, Flow, ModdedQuery, ModdedSetup, QueryComponent},
     negotiation::{Direction, Negotiation, Offer, Registration, Selection, State},
@@ -22,6 +23,7 @@ pub struct Loader {
     failed: bool,
     setup_failure: Option<SetupFailure>,
     feature_flags: Option<FeatureFlagTask>,
+    extensible_enums: Option<ExtensibleEnumTask>,
     common_version: bool,
     common_registered: bool,
     peer_common: BTreeSet<Id>,
@@ -43,6 +45,7 @@ impl Loader {
             failed: false,
             setup_failure: None,
             feature_flags: None,
+            extensible_enums: None,
             common_version: false,
             common_registered: false,
             peer_common: BTreeSet::new(),
@@ -68,6 +71,23 @@ impl Loader {
         endpoint.feature_flags = Some(task);
         Ok(endpoint)
     }
+    /// Explicit host-attested complete inventory of networked extensible enums.
+    /// An empty map is an assertion that the host has none, not a default and
+    /// not "unknown". The default constructor advertises neither channel.
+    /// This does not also opt into feature flags, and it does not extend enums.
+    pub fn new_with_extensible_enums(
+        minecraft: &str,
+        protocol: i32,
+        loader: &str,
+        mut registrations: Vec<Registration>,
+        local_enums: BTreeMap<String, EnumEntry>,
+    ) -> Result<Self> {
+        let task = ExtensibleEnumTask::new(local_enums)?;
+        registrations.extend(extensible_enums::registrations()?);
+        let mut endpoint = Self::new(minecraft, protocol, loader, registrations)?;
+        endpoint.extensible_enums = Some(task);
+        Ok(endpoint)
+    }
     /// Task-local evidence only, never permission to enter play. Terminal
     /// errors/disconnects revoke this observation along with channel grants.
     pub fn feature_flags_checked(&self) -> bool {
@@ -76,6 +96,15 @@ impl Loader {
                 .feature_flags
                 .as_ref()
                 .is_some_and(|task| task.state() == feature_flags::State::Checked)
+    }
+    /// Task-local evidence only, never permission to enter play. Terminal
+    /// errors and disconnects revoke this along with channel grants.
+    pub fn extensible_enums_checked(&self) -> bool {
+        !self.failed
+            && self
+                .extensible_enums
+                .as_ref()
+                .is_some_and(|task| task.state() == extensible_enums::State::Checked)
     }
     pub fn state(&self) -> State {
         if self.failed {
@@ -114,6 +143,9 @@ impl Loader {
         } else {
             self.negotiation.fail();
             if let Some(task) = &mut self.feature_flags {
+                task.fail();
+            }
+            if let Some(task) = &mut self.extensible_enums {
                 task.fail();
             }
             self.offers.clear();
@@ -186,17 +218,18 @@ impl Loader {
                 // Optional absent task is allowed, but an active task requires
                 // both incoming data and outgoing acknowledgment authority.
                 if self.feature_flags.is_some() {
-                    let selected = |name: &str| -> Result<bool> {
-                        Ok(self
-                            .negotiation
-                            .accepted()
-                            .contains(&(Phase::Configuration, Id::parse(name)?)))
-                    };
-                    if selected(feature_flags::DATA_CHANNEL)?
-                        != selected(feature_flags::ACK_CHANNEL)?
-                    {
-                        return Err(Error::Missing("feature flag data/ack channel pair".into()));
-                    }
+                    self.require_optional_pair(
+                        feature_flags::DATA_CHANNEL,
+                        feature_flags::ACK_CHANNEL,
+                        "feature flag data/ack channel pair",
+                    )?;
+                }
+                if self.extensible_enums.is_some() {
+                    self.require_optional_pair(
+                        extensible_enums::DATA_CHANNEL,
+                        extensible_enums::ACK_CHANNEL,
+                        "extensible enum data/ack channel pair",
+                    )?;
                 }
                 // Declaration does not confer channel authority. Advertise only
                 // builtins actually handled here, plus accepted incoming config.
@@ -242,6 +275,17 @@ impl Loader {
                     .expect("guarded task")
                     .receive(bytes)?;
                 let ack = Id::parse(feature_flags::ACK_CHANNEL)?;
+                self.negotiation.validate_configuration_send(&ack, &body)?;
+                reply(ack, body)
+            }
+            extensible_enums::DATA_CHANNEL if self.extensible_enums.is_some() => {
+                self.negotiation.receive_configuration(&channel, bytes)?;
+                let body = self
+                    .extensible_enums
+                    .as_mut()
+                    .expect("guarded task")
+                    .receive(bytes)?;
+                let ack = Id::parse(extensible_enums::ACK_CHANNEL)?;
                 self.negotiation.validate_configuration_send(&ack, &body)?;
                 reply(ack, body)
             }
@@ -309,6 +353,19 @@ impl Loader {
             }
         }
     }
+    fn require_optional_pair(&self, data: &str, ack: &str, label: &str) -> Result<()> {
+        let selected = |name: &str| -> Result<bool> {
+            Ok(self
+                .negotiation
+                .accepted()
+                .contains(&(Phase::Configuration, Id::parse(name)?)))
+        };
+        if selected(data)? != selected(ack)? {
+            Err(Error::Missing(label.into()))
+        } else {
+            Ok(())
+        }
+    }
     fn require_configuring(&self) -> Result<()> {
         if self.negotiation.state() == State::Configuring {
             Ok(())
@@ -326,6 +383,9 @@ impl Loader {
         self.failed = true;
         self.setup_failure = None;
         if let Some(mut task) = self.feature_flags.take() {
+            task.close();
+        }
+        if let Some(mut task) = self.extensible_enums.take() {
             task.close();
         }
         self.negotiation.close();

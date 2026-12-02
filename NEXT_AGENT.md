@@ -15,6 +15,30 @@ against the user's server.
 
 --- Prior checkpoint follows ---
 
+# Enum task — opt-in equality primitive (local checks; no points)
+
+Continues the documentation audit at 7c72b29. Implements the safe next step
+named there: `tasks/enums`, without a gate decision.
+
+- `src/extensible_enums.rs` is a bounded `neoforge:extensible_enum_data` /
+  `neoforge:extensible_enum_ack` codec and a one-shot equality task.
+  Equality follows `CheckExtensibleEnums.handleClientboundPayload`: missing
+  versus unextended is not a mismatch, network checks are ignored unless a
+  side is extended, and added names are order-sensitive. See
+  `docs/EXTENSIBLE_ENUMS.md` and `provenance/extensible-enums.json`.
+- `Loader::new_with_extensible_enums` is the only opt-in. An empty map is an
+  explicit host assertion, never the default. `Loader::new` still refuses the
+  data channel. The companion does not attest an inventory; a new contract
+  test refuses a peer setup that selects the pair. Feature-flag opt-in is not
+  implied. Both finish refusals stay.
+- This is source-audited and synthetic. It does **not** run the pinned Java
+  differential harness (`tests/reference` is still query/setup only) and it
+  does not earn the `enums` row: there is still no actual host enum scan.
+  **32/100; CANNOT JOIN.** No mod rewrites, live tests, merge, force push,
+  visibility or schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Configuration task audit (documentation only; no points)
 
 docs/configuration-task-audit.md audits the exact NeoForge 21.1.248 configuration
