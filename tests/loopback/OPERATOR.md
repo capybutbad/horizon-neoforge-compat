@@ -1,4 +1,4 @@
-# Loopback echo proof: operator steps (GOAL.md step 5)
+# Loopback proofs: operator steps (GOAL.md steps 5 and 6)
 
 This is the last part of GOAL.md step 5. It runs only on **your own machine**,
 against an **isolated loopback test server** with an empty flat world. It is
@@ -98,3 +98,21 @@ The remaining commands run from this checkout.
 
 A deadline failure (exit 124) or any other failure is a code issue for the next
 agent, not a reason to try a real server. Hand back both outputs.
+
+## Step 6: stock empty world (no mod)
+
+Same prerequisites and EULA gate as above, in a **fresh** directory that has no
+mod in it:
+
+    export HORIZON_LOOPBACK_PROFILE=stock
+    tests/loopback/prepare_server.sh ~/horizon-loopback-stock <jdk21-home>
+    # EULA gate: you, personally (step 5 above), in this dir only
+    tests/loopback/run_server.sh ~/horizon-loopback-stock <jdk21-home>     # refuses unless mods/ is empty
+    HORIZON_WORLD_STAY_SECS=40 tests/loopback/run_client.sh ~/horizon-lb-scratch 127.0.0.1:25565
+
+The client stays `HORIZON_WORLD_STAY_SECS` seconds (default 40), then closes the
+connection itself and prints its `HORIZON_WORLD` lines. It passes if it joined, was still
+connected at the deadline, and decoded a chunk. Keep `HORIZON_LOOPBACK_TIMEOUT`
+(default 120) above the stay. Type `stop` afterwards, and keep only the `HORIZON_WORLD`
+lines and the join/leave lines of the server log. What a run shows and does not
+show is described in `docs/EMPTY_WORLD.md`.

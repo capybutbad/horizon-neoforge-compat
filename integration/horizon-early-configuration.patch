@@ -2758,7 +2758,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,3593 @@
+@@ -0,0 +1,3774 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -6349,6 +6349,187 @@ new file mode 100644
 +            let (profile, route, seen) = plug_profile();
 +            let (result, _events) = client_join(&profile, &addr.to_string());
 +            assert_loopback_echo(result, &seen, &route);
++        }
++
++        /// GOAL.md step 6: what the actual `run` published while it stayed in a
++        /// world. Counts only; no packet body is kept beyond these fields.
++        #[derive(Debug, Default)]
++        struct WorldTally {
++            joined: bool,
++            /// Decoded play packets by name, in name order.
++            counts: std::collections::BTreeMap<&'static str, usize>,
++            decode_errors: Vec<String>,
++            login_player: Option<i32>,
++            first_chunk: Option<(i32, i32)>,
++            /// AddEntity (entity id, pinned entity type id).
++            entities: Vec<(i32, i32)>,
++            /// UpdateAttributes: (entity id, pinned attribute ids as delivered).
++            attributes: Vec<(i32, Vec<i32>)>,
++            /// ContainerSetContent: (container, slots, non-empty slots).
++            containers: Vec<(i32, usize, usize)>,
++            unknown_ids: std::collections::BTreeSet<i32>,
++        }
++
++        impl WorldTally {
++            fn take(&mut self, event: Event) {
++                match event {
++                    Event::Joined { .. } => self.joined = true,
++                    Event::DecodeError(error) => self.decode_errors.push(error),
++                    Event::Packet(packet) => {
++                        *self.counts.entry(packet.name()).or_default() += 1;
++                        match *packet {
++                            play::Clientbound::Login(l) => self.login_player = Some(l.player_id),
++                            play::Clientbound::LevelChunkWithLight(c) => {
++                                self.first_chunk.get_or_insert((c.x, c.z));
++                            }
++                            play::Clientbound::AddEntity(e) => self.entities.push((e.id, e.kind)),
++                            play::Clientbound::UpdateAttributes(a) => self
++                                .attributes
++                                .push((a.id, a.values.iter().map(|v| v.attribute).collect())),
++                            play::Clientbound::ContainerSetContent(c) => {
++                                let filled = c.items.iter().filter(|i| i.is_some()).count();
++                                self.containers.push((c.container, c.items.len(), filled));
++                            }
++                            play::Clientbound::Unknown(id, _) => {
++                                self.unknown_ids.insert(id);
++                            }
++                            _ => {}
++                        }
++                    }
++                    _ => {}
++                }
++            }
++        }
++
++        /// The actual `run` against `addr` for `stay`, then a client-side close.
++        /// Events are drained while it runs so the ingress budget never fills.
++        /// `Ok(None)`: still connected at the deadline (the client closed it);
++        /// `Ok(Some(reason))` / `Err(reason)`: the session ended before it.
++        fn stay_in_world(
++            profile: &Profile,
++            addr: &str,
++            stay: Duration,
++        ) -> (Result<Option<Reason>, Reason>, Duration, WorldTally) {
++            use horizon_world::native_load_context::DataLoadOrigin;
++            let root = std::env::temp_dir().join(format!("horizon-test-world-{}", next_serial()));
++            std::fs::create_dir_all(&root).unwrap();
++            std::fs::write(root.join("items.json"), "{}").unwrap();
++            let resources =
++                crate::test_resources::item_data(&root, DataLoadOrigin::ClientPreload).unwrap();
++            let payloads =
++                crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
++            let (send, events) = event_channel();
++            let writer: Arc<Mutex<Option<crate::net::queued_writer::QueuedWriter>>> =
++                Arc::new(Mutex::new(None));
++            let configuring = Arc::new(AtomicBool::new(true));
++            let done = Arc::new(AtomicBool::new(false));
++            let closed_by_client = Arc::new(AtomicBool::new(false));
++            let drain = {
++                let done = done.clone();
++                std::thread::spawn(move || {
++                    let mut tally = WorldTally::default();
++                    loop {
++                        match events.recv_timeout_owned(Duration::from_millis(50)) {
++                            Ok(receipt) => tally.take(receipt.into_parts().0),
++                            Err(_) if done.load(Ordering::Acquire) => break,
++                            Err(_) => {}
++                        }
++                    }
++                    while let Ok(receipt) = events.try_recv_owned() {
++                        tally.take(receipt.into_parts().0);
++                    }
++                    tally
++                })
++            };
++            let closer = {
++                let (writer, done, closed) = (writer.clone(), done.clone(), closed_by_client.clone());
++                std::thread::spawn(move || {
++                    let start = std::time::Instant::now();
++                    while start.elapsed() < stay && !done.load(Ordering::Acquire) {
++                        std::thread::sleep(Duration::from_millis(50));
++                    }
++                    if !done.load(Ordering::Acquire) {
++                        closed.store(true, Ordering::Release);
++                        if let Some(w) = writer.lock().unwrap().as_ref() {
++                            w.shutdown();
++                        }
++                    }
++                })
++            };
++            let start = std::time::Instant::now();
++            let result = run(
++                None,
++                addr,
++                "Tester",
++                None,
++                cfg::ClientInformation::new(2),
++                &Language::new(),
++                &send,
++                &writer,
++                &configuring,
++                &Mutex::new(None),
++                &Cookies::default(),
++                &crate::lod_net::Inbox::default(),
++                false,
++                &resources,
++                false,
++                &Arc::new(Mutex::new(None)),
++                &payloads,
++                &AtomicU8::new(Reached::Connecting as u8),
++                Some(profile),
++            );
++            let elapsed = start.elapsed();
++            done.store(true, Ordering::Release);
++            closer.join().unwrap();
++            if let Some(w) = writer.lock().unwrap().take() {
++                w.shutdown();
++            }
++            drop(send);
++            let tally = drain.join().unwrap();
++            std::fs::remove_dir_all(root).unwrap();
++            let result = if closed_by_client.load(Ordering::Acquire) {
++                Ok(None)
++            } else {
++                result.map(Some)
++            };
++            (result, elapsed, tally)
++        }
++
++        /// GOAL.md step 6, operator-run only: join an isolated stock NeoForge
++        /// 21.1.248 loopback test server (no mods, empty flat world) on the
++        /// test profile, stay HORIZON_WORLD_STAY_SECS (default 40, past two
++        /// server keepalives), then close from the client. Prints the tally;
++        /// passes only if the session was still up at the deadline and the
++        /// first chunk arrived. Never a real server.
++        #[test]
++        #[ignore = "needs the operator's isolated stock loopback test server (tests/loopback)"]
++        fn live_stock_empty_world_stays_through_spawn() {
++            let value = std::env::var("HORIZON_LOOPBACK_ADDR").unwrap_or_default();
++            let addr = loopback_addr(&value).unwrap_or_else(|error| panic!("{error}"));
++            let stay = std::env::var("HORIZON_WORLD_STAY_SECS")
++                .ok()
++                .and_then(|s| s.parse().ok())
++                .unwrap_or(40);
++            let (result, elapsed, tally) =
++                stay_in_world(&test_play_profile(true), &addr.to_string(), Duration::from_secs(stay));
++            let shown = match &result {
++                Ok(None) => "connected at deadline, closed by client".to_owned(),
++                Ok(Some(r)) => format!("ended text={:?} key={:?}", r.text, r.key),
++                Err(r) => format!("failed text={:?} key={:?}", r.text, r.key),
++            };
++            println!("HORIZON_WORLD result={shown} elapsed_ms={}", elapsed.as_millis());
++            println!("HORIZON_WORLD joined={} login_player={:?} first_chunk={:?}", tally.joined, tally.login_player, tally.first_chunk);
++            println!("HORIZON_WORLD counts={:?}", tally.counts);
++            println!("HORIZON_WORLD entities={:?}", tally.entities);
++            println!("HORIZON_WORLD attributes={:?}", tally.attributes);
++            println!("HORIZON_WORLD containers={:?}", tally.containers);
++            println!("HORIZON_WORLD unknown_ids={:?}", tally.unknown_ids);
++            for error in &tally.decode_errors {
++                println!("HORIZON_WORLD decode_error={error}");
++            }
++            assert!(tally.joined, "Joined published");
++            assert!(matches!(result, Ok(None)), "still connected at the deadline: {shown}");
++            assert!(tally.first_chunk.is_some(), "first chunk decoded");
 +        }
 +    }
 +}

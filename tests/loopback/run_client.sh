@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# GOAL.md step 5: run the ignored live test (Horizon + example_mod) against the
-# operator's isolated loopback test server. Usage:
-#   tests/loopback/run_client.sh <check_full scratch dir> [127.0.0.1:25565]
+# GOAL.md steps 5 and 6: run one ignored live test against the operator's
+# isolated loopback test server: the echo exchange (default), or with
+# HORIZON_LOOPBACK_PROFILE=stock the step-6 empty-world stay. Usage:
+#   [HORIZON_LOOPBACK_PROFILE=stock] tests/loopback/run_client.sh <check_full scratch dir> [127.0.0.1:25565]
 # <scratch> is a tree made by `integration/check_full.py` (patched pinned
 # Horizon plus companion). Any non-loopback address is refused by the test.
 # Phase 1 builds the test binary with no deadline (it is normally already built
@@ -23,6 +24,11 @@ if [ -z "${CARGO_HOME:-}" ] && [ -d "$scr/_cargo_home" ]; then export CARGO_HOME
 cd "$scr"
 args=(--target x86_64-unknown-linux-gnu --locked --offline -p horizon-client-lib --no-default-features --lib)
 cargo test "${args[@]}" --no-run
+case "${HORIZON_LOOPBACK_PROFILE:-echo}" in
+  echo) test=live_loopback_echo_mod_and_example_mod_exchange_one_channel ;;
+  stock) test=live_stock_empty_world_stays_through_spawn ;;
+  *) echo "refused: HORIZON_LOOPBACK_PROFILE must be echo or stock" >&2; exit 2 ;;
+esac
 exec "$here/bounded.sh" "$limit" cargo test "${args[@]}" \
-  net::ordered_owner_tests::test_only_play::tests::live_loopback_echo_mod_and_example_mod_exchange_one_channel \
+  "net::ordered_owner_tests::test_only_play::tests::$test" \
   -- --ignored --exact --nocapture
