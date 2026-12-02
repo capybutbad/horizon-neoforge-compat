@@ -88,4 +88,4 @@ Merging, force-pushing, rewriting individual mods, testing the user's server,
 claiming 21.1.x in general, inventing a host inventory, acknowledging an
 unsupported task, and treating 32/100 as closeness to joining.
 
-Commit footer on every assistant commit: `AI-Assisted-By: Viktor`.
+Commit footer on every assistant commit: `AI-Assisted-By: {AI_NAME}`.

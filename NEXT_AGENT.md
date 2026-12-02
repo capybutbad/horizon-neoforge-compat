@@ -208,7 +208,7 @@ named there: `tasks/enums`, without a gate decision.
   differential harness (`tests/reference` is still query/setup only) and it
   does not earn the `enums` row: there is still no actual host enum scan.
   **32/100; CANNOT JOIN.** No mod rewrites, live tests, merge, force push,
-  visibility or schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+  visibility or schedule changes. Commit footer: `AI-Assisted-By: {AI_NAME)`.
 
 --- Prior checkpoint follows ---
 
@@ -282,7 +282,7 @@ directions), play-phase connection-wide accounting and generic prepared jobs
 beyond configuration. Profile-retaining reconnect after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
-schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+schedule changes. Commit footer: `AI-Assisted-By: {AI_NAME)`.
 Hosted run 46344680011 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46344680011) PASSED at exact source 4a2aa579992cb0854b2159b04a10ffad3da3966a (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 5007592b31f8d08593230b9f0dfadae5394a69b8be29e2dd3770f23f448de15d. Retained integration/hosted-46344680011-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 19 companion / 10 early configuration / 44 ordered-owner (including owner_idle_deadline_is_absolute_and_replaced_per_assembly ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 13 patch structure tests and full-driver passed. Progress metadata runs 46344680048 (push) and 46344686817 (PR) also passed.
 --- Prior checkpoint follows ---
 
@@ -344,7 +344,7 @@ directions), play-phase connection-wide accounting and generic prepared jobs
 beyond configuration. Profile-retaining reconnect after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
-schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+schedule changes. Commit footer: `AI-Assisted-By: {AI_NAME)`.
 Hosted run 46332671196 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46332671196) PASSED at exact source de99bd3ae2b5d81fe8e8e33920bb763d8ad7da82 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 85819e708889052bd19757942aa096ac86f02a6168667a5b292f215c4c1d19f4. Retained integration/hosted-46332671196-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 19 companion / 10 early configuration / 43 ordered-owner (including owner_terminal_cleanup_matrix_closes_external_socket_with_one_cause ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 12 patch structure tests and full-driver passed. Progress metadata runs 46332671189 (push) and 46332677019 (PR) also passed.
 --- Prior checkpoint follows ---
 
@@ -398,7 +398,7 @@ play-phase connection-wide accounting and generic prepared jobs beyond
 configuration. Profile-retaining reconnect after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
-schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+schedule changes. Commit footer: `AI-Assisted-By: {AI_NAME)`.
 Hosted run 46322056564 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46322056564) PASSED at exact source 77ba6dee048cda775002eda515c6ab7c69ca2067 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 12595739417c01cbd9cdc7256ad2b1c2db9ed3c1fd87e0f1ca857422994d2b88. Retained integration/hosted-46322056564-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 19 companion / 10 early configuration / 42 ordered-owner (including owner_split_both_directions_over_tcp_compression_encryption_matrix ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 10 patch structure tests and full-driver passed. Progress metadata runs 46322056519 (push) and 46322062131 (PR) also passed.
 --- Prior checkpoint follows ---
 
@@ -465,7 +465,7 @@ play-phase connection-wide accounting and generic prepared jobs beyond
 configuration. Profile-retaining reconnect after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
-schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+schedule changes. Commit footer: `AI-Assisted-By: {AI_NAME)`.
 Hosted run 46317299144 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46317299144) PASSED at exact source bc7d73d6f469474ffeb798fcdc4658ad274754f6 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 1f4316bafff79daf97bd18e3496946be82577e182b04d241ca2a55e18e4c4140. Retained integration/hosted-46317299144-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 19 companion / 10 early configuration / 41 ordered-owner (all serverbound split-emission tests ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 10 patch structure tests and full-driver passed. Progress metadata runs 46317299158 (push) and 46317305634 (PR) also passed.
 --- Prior checkpoint follows ---
 
@@ -530,7 +530,7 @@ and generic prepared jobs beyond configuration. Profile-retaining reconnect
 after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
-schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+schedule changes. Commit footer: `AI-Assisted-By: {AI_NAME)`.
 Hosted run 46314215754 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46314215754) PASSED at exact source 4ef7c006cf281ec31b49091c9297a8812e4eba55 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 4df98ea69a6ef6a576bd8a4c4469e4e9f94e58269cc03ac461852c9820f33240. Retained integration/hosted-46314215754-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 17 companion / 10 early configuration / 37 ordered-owner (all four split-authority tests ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); isolated companion 19; 9 patch structure tests and full-driver passed. Progress metadata runs 46314215815 (push) and 46314220292 (PR) also passed.
 --- Prior checkpoint follows ---
 
@@ -591,7 +591,7 @@ routing, play-phase connection-wide accounting and generic prepared jobs beyond
 configuration. Profile-retaining reconnect after transfer stays refused.
 **32/100; CANNOT JOIN.** Both finish refusals and the default split/flag
 opt-outs remain. No mod rewrites, live tests, merge, force push, visibility or
-schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+schedule changes. Commit footer: `AI-Assisted-By: {AI_NAME)`.
 Hosted run 46311667867 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46311667867) PASSED at exact source e1a768b925ef84d1fb87b133aa32aecd5377638b (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 1cf9f9115f650447c1695068d620f142e872cf2ee0bf90ff2a0a94aa02f7ffb2. Retained integration/hosted-46311667867-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 16 companion / 10 early configuration / 33 ordered-owner (all five host-completion tests ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); isolated companion 18; 8 patch structure tests and full-driver passed. Progress metadata runs 46311667927 (push) and 46311672745 (PR) also passed.
 --- Prior checkpoint follows ---
 
@@ -650,7 +650,7 @@ completion, and generic prepared jobs beyond configuration. Profile-retaining
 reconnect after transfer stays refused. **32/100; CANNOT JOIN.** Both finish
 refusals and the default split/flag opt-outs remain. No mod rewrites, live
 tests, merge, force push, visibility or schedule changes. Commit footer:
-`AI-Assisted-By: Viktor`.
+`AI-Assisted-By: {AI_NAME)`.
 Hosted run 46296587945 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46296587945) PASSED at exact source fbe19c86437cf6650c37c074eb95cfd0f10df159 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub recorded digest 3ec04949f53104abb4052c7ca48cd4b3bd7e60e6aea60184b157228c45249c9c. Retained integration/hosted-46296587945-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 16 companion / 10 early configuration / 28 ordered-owner (all six ledger tests ok) / 23 protocol-framing / 81 network-filter passed (3 ignored); 35 driver tests; isolated companion 18; 7 patch structure tests and full-driver passed. Progress metadata runs 46296587938 (push) and 46296595152 (PR) also passed.
 
 --- Prior checkpoint follows ---
@@ -696,7 +696,7 @@ host/main-thread completion, and generic prepared jobs beyond configuration.
 Profile-RETAINING reconnect after transfer is deliberately refused rather than
 implemented. **32/100; CANNOT JOIN.** Both finish refusals and default
 split/flag opt-outs remain. No mod rewrites, live tests, merge, force-push,
-visibility or schedule changes. Commit footer: `AI-Assisted-By: Viktor`.
+visibility or schedule changes. Commit footer: `AI-Assisted-By: {AI_NAME)`.
 Hosted full run 46288014584 on f269c9f FAILED (21/22 ordered-owner; artifact digest sha256:3a24a39268d4be134ebc36c821c4f1876335c635c29f21bdb052e7678c38b909, log in integration/hosted-46288014584-full-check.txt): play StartConfiguration queues ConfigurationAcknowledged asynchronously, so ordering the re-entered epoch could observe the writer still in play. Fix (4f7bfea05574e5d92f9c8676631f812b998f5367): before ordering a re-entered (non-initial) epoch, the engine waits on a QueuedWriter FIFO barrier bounded by the epoch deadline. Local 1-CPU stress (integration/local-stress-play-reentry-barrier.txt): without the barrier 49/50 runs failed, with it 200/200 passed.
 Hosted run 46291405604 ("Pinned Horizon full integration", https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/actions/runs/46291405604) PASSED at exact source 4f7bfea05574e5d92f9c8676631f812b998f5367 (Horizon pin ae632edf48f6cae3ba52a5c81523ec712488c9cc, clean source status). The downloaded artifact ZIP SHA-256 equals GitHub's recorded digest d34f41827a9dff46a4bacff622f0eafe42732ef41aaa82a70e62899e451b1847. Retained integration/hosted-46291405604-{companion-isolated,core,full-check,full-driver,patch,scope}.txt: 16 companion / 10 early configuration / 22 ordered-owner / 23 protocol-framing / 81 network-filter passed (3 ignored); 35 driver tests; isolated companion 18; 6 patch structure tests and full-driver passed. Progress metadata runs 46291405582 (push) and 46291409499 (PR) also passed.
 
@@ -762,7 +762,7 @@ async host/main-thread completion, generic prepared jobs beyond configuration,
 and profile-safe reconnect/transfer. **32/100; CANNOT JOIN.** Both finish
 refusals and default split/flag opt-outs remain. No mod rewrites, live tests,
 merge, force-push, visibility or schedule changes. Commit footer policy is now
-`AI-Assisted-By: Viktor`. Earlier commits keep their published footers; history
+`AI-Assisted-By: {AI_NAME)`. Earlier commits keep their published footers; history
 is not rewritten.
 
 --- Prior checkpoint follows ---
@@ -1068,7 +1068,7 @@ previous exact-SHA checkpoint below is historical runtime evidence.
 - Existing PR: https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat/pull/1
 - Branch: `feat/neoforge-21.1.248-early-handshake`. Verify ACTUAL remote HEAD before
   editing AND publishing; preserve newer work. Never merge or force push.
-- EVERY new commit footer: `AI-Assisted-By: Viktor` (replaces the earlier QX footer; never rewrite published history).
+- EVERY new commit footer: `AI-Assisted-By: {AI_NAME)` (replaces the earlier QX footer; never rewrite published history).
 - MC1.21.1 / protocol767 / NeoForge21.1.248 only. Horizon pin
   `ae632edf48f6cae3ba52a5c81523ec712488c9cc`. No auto-updated pack assumption.
 - Public repository was authorized for standard hosted CI. No visibility changes,
