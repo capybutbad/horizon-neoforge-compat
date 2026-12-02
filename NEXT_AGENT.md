@@ -1,3 +1,80 @@
+# Loopback echo fixture — GOAL.md step 5 up to the EULA gate (local checks; no points)
+
+Continues 43b44ab; the plug commits (9d85247, 9955865, 43b44ab) are unchanged.
+A stock NeoForge server has no `example_mod`, so the isolated loopback test
+server needs a throwaway server-side copy. It lives only under
+`tests/loopback/`, is never shipped, and never goes on a real server.
+
+- `tests/loopback/echo_mod/`: NeoForge 21.1.248 server copy of `example_mod`
+  (play, bidirectional, version "1", optional). When the player joins it sends
+  (1, "ping"), expects (2, "pong:ping"), then disconnects with
+  `horizon loopback echo ok`. `build_echo_mod.sh` uses plain javac against the
+  installer's libraries; the jar is reproducible (hash in
+  `provenance/loopback-21.1.248.json`). The offline `CodecCheck` proves its
+  bytes equal `example_mod::encode`.
+- `prepare_server.sh` checks the installer hash, installs into a dir outside
+  the repo, writes a loopback, offline, flat, empty-world `server.properties`
+  and adds the mod. It never writes eula.txt. `run_server.sh` is
+  operator-only and refuses without an operator-written eula.txt.
+  `run_client.sh` runs the ignored live test. See `tests/loopback/OPERATOR.md`.
+- Engine patch (cfg(test)): `client_join` split out of `peer_join`. There is a
+  scripted twin of the echo mod, a non-loopback refusal test, and the
+  `#[ignore]` live test `live_loopback_echo_mod_and_example_mod_exchange_one_channel`.
+  The check_full minimum for ordered_owner is now 52.
+- Preflight follow-up: `run_client.sh` builds the test binary first, then runs
+  the live test under `bounded.sh` (GNU timeout on the process group,
+  `HORIZON_LOOPBACK_TIMEOUT` default 120 s, KILL 5 s later, exit 124 with
+  FAIL). `check_bounded.sh` proves this offline with fake commands. Against
+  a silent local listener (accepts, never replies) the real run_client.sh
+  exited 124 after 22 s with a 20 s limit, and no process was left behind.
+  OPERATOR.md now lists the tested prerequisites, how to apply the bundle on
+  top of PR 6 (6803cac), and the exact check_full command (`--scratch`).
+- Not run: the live test against a NeoForge server. That waits on the owner
+  personally accepting the Minecraft EULA in the test server's own dir. Viktor
+  never accepts it. **32/100; CANNOT JOIN.** Commit footer:
+  `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
+
+# The plug — GOAL.md steps 4 and 5 on scripted peers (local checks; no points)
+
+Continues 6803cac (steps 2+3, upstream draft PR #6, unmerged when this was
+written; PR #6 itself sits on PR #5 f0762ee). Adds the minimal public API a
+later Horizon mod uses to register one play channel and exchange its
+payloads, plus a throwaway scripted proof pair. Production behaviour is
+unchanged. See docs/MOD_CHANNEL.md.
+
+- Core (9d85247): `src/plug.rs`, public and dependency-free. `Plug::register`
+  / `registrations` / `activate` -> `ActivePlug::receive` / `send`.
+  Activation needs `State::Play`, which only the test-profile finish
+  produces, so a production build can never activate, send or deliver.
+  `tests/mod_channel.rs` (9) is the throwaway `example_mod` against a
+  scripted server whose negotiation is transcribed from NeoForge's
+  `NetworkComponentNegotiator.negotiate`.
+- Engine patch and companion (9955865), all `cfg(test)`: `PlugRoute`,
+  `Bridge::play_committed`, one play-loop arm before the generic
+  CustomPayload routing, `TestPlugFactory` / `TestPlugRoute` /
+  `example_mod`. A scripted mod peer exchanges `example_mod:echo` with the
+  test-only mod through the actual `run` entry point and play loop; the
+  no-plug run of the same frame is asserted as passthrough framing only.
+  Both production finish refusals (`finish_configuration` and the latch
+  `modded_play_boundary_not_implemented`) are unchanged.
+- Local evidence: docs/validation-mod-channel-local.txt. Rust 1.97.0 on a
+  4-CPU/8 GB worker: fresh full `check_full.py` of the exact pin, check.py,
+  check_bridge.py, Python unittests, core suite, four mutations each failing
+  the new tests. No hosted run of this source yet.
+
+Next: the isolated real-server gate for step 5 (GOAL.md: loopback 21.1.248,
+empty world, EULA accepted only by the owner's decision inside that server's
+own directory; a stock server has no `example_mod`, so it also needs a
+throwaway server-side test mod). Rebase onto the current base reconciles the
+`AI-Assisted-By: {AI_NAME}` footer guidance and SHA256SUMS. **32/100;
+CANNOT JOIN.** Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
+
 # Test-only play — GOAL.md step 3 (local checks; no points)
 
 Continues aea7f91 (step 2, on top of PR #5 f0762ee, both unmerged when this

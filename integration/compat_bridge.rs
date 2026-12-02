@@ -16,6 +16,12 @@ use horizon_neoforge_compat::{
     negotiation::{Direction, Registration},
     split::{OutboundPacket, OutboundSplitter, Reassembler},
 };
+#[cfg(test)]
+use crate::net::early_configuration::PlugRoute;
+#[cfg(test)]
+use horizon_neoforge_compat::plug::{ActivePlug, Plug, Routed};
+#[cfg(test)]
+use std::sync::Arc;
 
 const SPLIT_CHANNEL: &str = "neoforge:split";
 
@@ -113,30 +119,198 @@ impl Factory for TestPlayFactory {
         let loader =
             Loader::new_test_profile_stock_configuration("1.21.1", 767, "21.1.248", Vec::new())
                 .map_err(|_| Failure("invalid_compatibility_registrations"))?;
-        Ok(Box::new(TestPlayBridge(CompatBridge(Some(loader), None))))
+        Ok(Box::new(TestPlayBridge {
+            inner: CompatBridge(Some(loader), None),
+            plug: None,
+            activated: None,
+        }))
     }
 }
-/// Delegates everything to [`CompatBridge`] except the finish.
+/// Delegates everything to [`CompatBridge`] except the finish. With a plug
+/// (GOAL.md steps 4-5), a successful finish also activates the mod's plug
+/// against the epoch's negotiated play set; it is installed on the route only
+/// once the engine commits to play (never after the engine's latch).
 #[cfg(test)]
-struct TestPlayBridge(CompatBridge);
+struct TestPlayBridge {
+    inner: CompatBridge,
+    plug: Option<(Plug, Arc<TestPlugRoute>)>,
+    activated: Option<(ActivePlug, Arc<TestPlugRoute>)>,
+}
 #[cfg(test)]
 impl Bridge for TestPlayBridge {
     fn split_grant(&self) -> SplitGrant {
-        self.0.split_grant()
+        self.inner.split_grant()
     }
     fn receive(&mut self, channel: &str, body: &[u8]) -> Result<Vec<Reply>> {
-        self.0.receive(channel, body)
+        self.inner.receive(channel, body)
     }
     fn finish(&mut self) -> Result<()> {
-        let CompatBridge(loader, _) = &mut self.0;
+        let CompatBridge(loader, _) = &mut self.inner;
+        let loader = loader.as_mut().ok_or(Failure("closed_compatibility_epoch"))?;
         loader
-            .as_mut()
-            .ok_or(Failure("closed_compatibility_epoch"))?
             .finish_test_profile_configuration()
-            .map_err(|_| Failure("compatibility_tasks_or_content_incomplete"))
+            .map_err(|_| Failure("compatibility_tasks_or_content_incomplete"))?;
+        if let Some((plug, route)) = self.plug.take() {
+            let active = plug
+                .activate(loader)
+                .map_err(|_| Failure("plug_activation_refused"))?;
+            self.activated = Some((active, route));
+        }
+        Ok(())
+    }
+    fn play_committed(&mut self) {
+        if let Some((active, route)) = self.activated.take() {
+            route.install(active);
+        }
     }
     fn reset(&mut self) {
-        self.0.reset();
+        // A committed epoch's plug lives on the route until the next epoch's
+        // `create`; an uncommitted activation is dropped here.
+        self.plug = None;
+        self.activated = None;
+        self.inner.reset();
+    }
+}
+
+/// GOAL.md steps 4-5, unit-test builds ONLY: the test-play factory plus a
+/// later Horizon mod's plug. Each epoch builds a fresh [`Plug`] from `plug`,
+/// offers its registrations through the stock test-profile loader and, once
+/// that loader's own test-profile finish succeeded, activates it on `route`.
+/// One connection at a time per factory; scripted peers only.
+#[cfg(test)]
+pub struct TestPlugFactory {
+    pub pack_sha256: [u8; 32],
+    pub plug: Box<dyn Fn() -> Plug + Send + Sync>,
+    pub route: Arc<TestPlugRoute>,
+}
+#[cfg(test)]
+impl Factory for TestPlugFactory {
+    fn create(&self, inventory: [u8; 32]) -> Result<Box<dyn Bridge>> {
+        if self.pack_sha256 == [0; 32] || inventory != self.pack_sha256 {
+            return Err(Failure("inventory_mismatch"));
+        }
+        // A new configuration epoch revokes the previous epoch's play grants.
+        self.route.clear();
+        let plug = (self.plug)();
+        let loader = Loader::new_test_profile_stock_configuration(
+            "1.21.1",
+            767,
+            "21.1.248",
+            plug.registrations(),
+        )
+        .map_err(|_| Failure("invalid_compatibility_registrations"))?;
+        Ok(Box::new(TestPlayBridge {
+            inner: CompatBridge(Some(loader), None),
+            plug: Some((plug, self.route.clone())),
+            activated: None,
+        }))
+    }
+}
+
+/// The engine's [`PlugRoute`] over one activated [`ActivePlug`]. Owns nothing
+/// until a finished epoch installs a plug; any delivery error is terminal.
+#[cfg(test)]
+#[derive(Default)]
+pub struct TestPlugRoute(std::sync::Mutex<Option<ActivePlug>>);
+#[cfg(test)]
+impl TestPlugRoute {
+    fn install(&self, active: ActivePlug) {
+        *self.0.lock().unwrap() = Some(active);
+    }
+    fn clear(&self) {
+        *self.0.lock().unwrap() = None;
+    }
+    /// Whether a finished epoch's plug is installed.
+    pub fn active(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+}
+#[cfg(test)]
+impl PlugRoute for TestPlugRoute {
+    fn owns(&self, channel: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|active| active.owns(channel))
+    }
+    fn deliver(&self, channel: &str, body: &[u8]) -> Result<Vec<Reply>> {
+        let mut active = self.0.lock().unwrap();
+        let active = active.as_mut().ok_or(Failure("plug_not_active"))?;
+        match active.receive(channel, body) {
+            Ok(Routed::Delivered(out)) => Ok(out
+                .into_iter()
+                .map(|reply| Reply {
+                    channel: reply.channel.to_string(),
+                    body: reply.body,
+                })
+                .collect()),
+            Ok(Routed::NotPlug) => Err(Failure("plug_route_mismatch")),
+            Err(_) => Err(Failure("plug_payload_refused")),
+        }
+    }
+}
+
+/// GOAL.md step 5, unit-test builds ONLY: the Horizon-side half of the
+/// throwaway proof pair, a made-up later Horizon mod whose whole networking
+/// surface is the public plug API. Not shipped; the server half is the
+/// scripted peer in the engine's `test_only_play` tests.
+#[cfg(test)]
+pub(crate) mod example_mod {
+    use horizon_neoforge_compat::{
+        codec::Id,
+        negotiation::Direction,
+        plug::{Channel, ChannelHandle, ChannelHandler, Outbox, Plug},
+    };
+    use std::sync::{Arc, Mutex};
+
+    pub(crate) const ECHO: &str = "example_mod:echo";
+
+    /// Made-up body: one counter byte (< 0x80), then UTF-8 text.
+    pub(crate) fn encode(counter: u8, text: &str) -> Vec<u8> {
+        assert!(counter < 0x80);
+        let mut body = vec![counter];
+        body.extend_from_slice(text.as_bytes());
+        body
+    }
+
+    /// Every body the mod's handler received.
+    pub(crate) type Seen = Arc<Mutex<Vec<Vec<u8>>>>;
+
+    struct Echo(Seen);
+    impl ChannelHandler for Echo {
+        fn receive(
+            &mut self,
+            channel: &ChannelHandle,
+            body: &[u8],
+            outbox: &mut Outbox<'_>,
+        ) -> horizon_neoforge_compat::Result<()> {
+            self.0.lock().unwrap().push(body.to_vec());
+            let (&counter, text) = body
+                .split_first()
+                .ok_or(horizon_neoforge_compat::Error::Truncated)?;
+            let text = std::str::from_utf8(text)
+                .map_err(|_| horizon_neoforge_compat::Error::Utf8)?;
+            outbox.send(channel, encode(counter + 1, &format!("pong:{text}")))
+        }
+    }
+
+    /// One connection's registrations: `example_mod:echo`, bidirectional,
+    /// version "1", optional, bodies up to 256 bytes.
+    pub(crate) fn plug(seen: &Seen) -> Plug {
+        let mut plug = Plug::new();
+        plug.register(
+            Channel {
+                id: Id::parse(ECHO).expect("mod channel id"),
+                version: "1".into(),
+                direction: Direction::Bidirectional,
+                optional: true,
+                max_body: 256,
+            },
+            Some(Box::new(Echo(seen.clone()))),
+        )
+        .expect("mod registration");
+        plug
     }
 }
 
@@ -292,13 +466,22 @@ pub(crate) mod stock_script {
     /// client entries the server lacks are dropped; everything else must match
     /// flow and version exactly. Returns the setup body and the server's
     /// `minecraft:register` listing (builtins + negotiated configuration ids).
-    pub(crate) fn setup_for(query: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    ///
+    /// `extra`: further server-side registrations (optional, version "1",
+    /// like the stock table) for a stock server that also runs mods; GOAL.md
+    /// step 5 passes the server copy of the throwaway `example_mod`. Empty
+    /// for a stock server.
+    pub(crate) fn setup_with(
+        query: &[u8],
+        extra: &[(ConnectionProtocol, &str, Option<Flow>)],
+    ) -> Result<(Vec<u8>, Vec<u8>), String> {
         let query = ModdedQuery::decode(query).map_err(|e| e.to_string())?;
         let mut setup = ModdedSetup::default();
         let mut listening: BTreeSet<Id> = BUILTINS.iter().map(|name| id(name)).collect();
         for protocol in [ConnectionProtocol::Configuration, ConnectionProtocol::Play] {
             let server: BTreeMap<Id, Option<Flow>> = STOCK_CHANNELS
                 .iter()
+                .chain(extra)
                 .filter(|(p, _, _)| *p == protocol)
                 .map(|(_, name, flow)| (id(name), *flow))
                 .collect();

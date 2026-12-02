@@ -308,7 +308,52 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // The transfer is the last event the game sees on this
                  // connection. A closed bundle's events are still staged on
                  // `batch` until its final packet is handled, so publish them
-@@ -1639,6 +1781,117 @@
+@@ -1573,6 +1715,44 @@
+             // A far tile, straight to the sampler waiting for it.
+             play::Clientbound::CustomPayload(p) if p.channel == crate::lod_net::CHANNEL => {
+                 far.deliver(p.data);
++            }
++            // GOAL.md steps 4-5, unit-test builds only: a payload on a channel a
++            // later Horizon mod registered through the plug goes to that mod's
++            // handler, never to the generic application routing or passthrough
++            // event below. Its replies are serverbound play payloads.
++            #[cfg(test)]
++            play::Clientbound::CustomPayload(p)
++                if explicit
++                    .and_then(|e| e.profile.plug_route())
++                    .is_some_and(|route| route.owns(&p.channel)) =>
++            {
++                let route = explicit
++                    .and_then(|e| e.profile.plug_route())
++                    .expect("guarded plug route");
++                let replies = match route.deliver(&p.channel, &p.data) {
++                    Ok(replies) => replies,
++                    Err(failure) => {
++                        if let Some(events) = batch.take()
++                            && !events.is_empty()
++                        {
++                            publish_bundle(send, events)?;
++                        }
++                        return Err(Reason::plain(format!("play/plug: {}", failure.0)));
++                    }
++                };
++                for reply in replies {
++                    let body = play::Serverbound::CustomPayload(cfg::CustomPayload {
++                        channel: reply.channel,
++                        data: reply.body,
++                    })
++                    .try_encode()
++                    .map_err(|error| Reason::plain(format!("play/plug: {error}")))?;
++                    if let Some(w) = shared_writer.lock().unwrap().as_mut()
++                        && w.send(&body).is_err()
++                    {
++                        w.shutdown();
++                    }
++                }
+             }
+             play::Clientbound::CustomPayload(payload) => {
+                 let endpoint = crate::raw_payloads::Endpoint::client(
+@@ -1639,6 +1819,117 @@
  /// while a world's first view streams in no longer ends the connection (#18380).
  /// Events main already dropped under pressure keep `send`, so keepalives are still
  /// answered behind them.
@@ -426,7 +471,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn deliver(send: &ingress::Producer<Event>, lang: &Language, event: Event) -> Result<(), Reason> {
      send.send_waiting(event)
          .map_err(|refused| refusal(refused, lang))
-@@ -1737,7 +1990,9 @@
+@@ -1737,7 +2028,9 @@
  }
 
  /// The configuration phase: registries, tags and known packs until the
@@ -437,7 +482,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn configure(
      reader: &mut ConnReader,
      writer: &Arc<Mutex<Option<QueuedWriter>>>,
-@@ -1750,18 +2005,148 @@
+@@ -1750,18 +2043,148 @@
      // The connection's first configuration, not a reconfiguration from play.
      initial: bool,
  ) -> Result<Dynamic, Reason> {
@@ -590,7 +635,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              None => Err(Reason::plain("Disconnected")),
          }
      };
-@@ -1793,19 +2178,141 @@
+@@ -1793,19 +2216,141 @@
      };
      // With only engine declarations the client waits for the server's query, so a vanilla
      // server is sent nothing new.
@@ -739,7 +784,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                  server_build = crate::build_mismatch::decode(&p.data);
              }
-@@ -1945,6 +2452,14 @@
+@@ -1945,6 +2490,14 @@
                  let _ = send.send(Event::ServerLinks(p.links));
              }
              cfg::Clientbound::Transfer(p) => {
@@ -754,7 +799,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  let _ = send.send(Event::Transfer {
                      host: p.host,
                      port: p.port,
-@@ -1953,6 +2468,19 @@
+@@ -1953,6 +2506,19 @@
              }
              cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
              cfg::Clientbound::FinishConfiguration(_) => {
@@ -774,7 +819,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
-@@ -1994,7 +2522,23 @@
+@@ -1994,7 +2560,23 @@
                          Ok(())
                      })
                      .map_err(Reason::plain)?;
@@ -802,7 +847,7 @@ diff --git a/crates/horizon-client/src/net/early_configuration.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/early_configuration.rs
-@@ -0,0 +1,636 @@
+@@ -0,0 +1,678 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine-owned, explicitly selected configuration endpoint. No global registration,
 +//! Horizon negotiation, play delivery, or implicit permission from channel lists.
@@ -870,8 +915,32 @@ new file mode 100644
 +    }
 +    /// Must check negotiation, required handlers, tasks, and atomically applied maps.
 +    fn finish(&mut self) -> Result<()>;
++    /// Unit-test builds ONLY (GOAL.md steps 4-5): the engine accepted this
++    /// epoch's successful [`Bridge::finish`] and continues into play. Called
++    /// at most once, only on a test-only-play profile; a latched finish never
++    /// calls it, so nothing a bridge activates here outlives a refusal.
++    #[cfg(test)]
++    fn play_committed(&mut self) {}
 +    /// Discard all epoch state, including staged maps/work. Called on EVERY exit.
 +    fn reset(&mut self);
++}
++
++/// GOAL.md steps 4-5, unit-test builds ONLY: the play route for channels a
++/// later Horizon mod registered through the compatibility crate's plug
++/// (`horizon_neoforge_compat::plug`). The engine asks [`PlugRoute::owns`]
++/// before its own play payload routing; only an owned channel reaches
++/// [`PlugRoute::deliver`], and an owned channel never reaches Horizon's
++/// generic application routing or the passthrough `Event::Packet`. Absent in
++/// every shipped build, like the play continuation it depends on.
++#[cfg(test)]
++pub trait PlugRoute: Send + Sync {
++    /// Whether `channel` is one of the active plug epoch's registrations,
++    /// negotiated or not. False when no plug epoch is active.
++    fn owns(&self, channel: &str) -> bool;
++    /// One clientbound play body on an owned channel, delivered to the mod's
++    /// registered handler. Ok: serverbound bodies to send now, in order. Err
++    /// (not negotiated, refused body, handler failure): the connection ends.
++    fn deliver(&self, channel: &str, body: &[u8]) -> Result<Vec<Reply>>;
 +}
 +
 +/// Server-relative direction of a negotiated `neoforge:split` channel grant.
@@ -1080,6 +1149,9 @@ new file mode 100644
 +    /// keeps the modded-play safety latch below.
 +    #[cfg(test)]
 +    test_play: bool,
++    /// GOAL.md steps 4-5, unit-test builds ONLY: the plug's play route.
++    #[cfg(test)]
++    plug_route: Option<Arc<dyn PlugRoute>>,
 +}
 +/// Cumulative decoded ingress + encoded egress, including ordinary traffic.
 +/// Pending retained allocations remain independently bounded by the real writer
@@ -1167,6 +1239,8 @@ new file mode 100644
 +            split: None,
 +            #[cfg(test)]
 +            test_play: false,
++            #[cfg(test)]
++            plug_route: None,
 +        })
 +    }
 +    /// Tighten the local connection-wide policy. Like the epoch policy these are
@@ -1243,6 +1317,18 @@ new file mode 100644
 +    pub(crate) fn with_test_only_play(mut self) -> Self {
 +        self.test_play = true;
 +        self
++    }
++    /// Unit-test builds ONLY (GOAL.md steps 4-5): route play payloads on the
++    /// plug's channels to `route`. Meaningful only with
++    /// [`Profile::with_test_only_play`]; it grants no channel by itself.
++    #[cfg(test)]
++    pub(crate) fn with_plug_route(mut self, route: Arc<dyn PlugRoute>) -> Self {
++        self.plug_route = Some(route);
++        self
++    }
++    #[cfg(test)]
++    pub(crate) fn plug_route(&self) -> Option<&Arc<dyn PlugRoute>> {
++        self.plug_route.as_ref()
 +    }
 +    pub(crate) fn split_handler(&self) -> Option<Arc<dyn SplitHandler>> {
 +        self.split.clone()
@@ -1419,6 +1505,7 @@ new file mode 100644
 +        // received on it, and Drop still resets the bridge.
 +        #[cfg(test)]
 +        if self.profile.test_play {
++            self.bridge.play_committed();
 +            return Ok(());
 +        }
 +        // Deliberate safety latch: this patch has no bidirectional modded content
@@ -2671,7 +2758,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,3319 @@
+@@ -0,0 +1,4012 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -5699,7 +5786,11 @@ new file mode 100644
 +    #[cfg(not(compat_isolated))]
 +    mod tests {
 +        use super::super::*;
-+        use crate::neoforge_compat_bridge::{CompatFactory, TestPlayFactory, stock_script};
++        use crate::neoforge_compat_bridge::{
++            CompatFactory, TestPlayFactory, TestPlugFactory, TestPlugRoute, example_mod,
++            stock_script,
++        };
++        use horizon_neoforge_compat::modded::{ConnectionProtocol, Flow};
 +        use horizon_protocol::State;
 +
 +        const V767: horizon_protocol::adapter::ServerVersion =
@@ -5715,6 +5806,8 @@ new file mode 100644
 +            configuration: Vec<String>,
 +            finish_acknowledged: bool,
 +            play_keepalive_answered: bool,
++            /// Serverbound play custom payloads: (channel, body).
++            play_payloads: Vec<(String, Vec<u8>)>,
 +            after: usize,
 +        }
 +
@@ -5759,6 +5852,35 @@ new file mode 100644
 +
 +        /// The scripted stock server. Stops at the first missing client answer.
 +        fn stock_server(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            stock_server_with(peer, log, &[], keepalive_play)
++        }
++
++        /// Step-3 play: the actual play loop must answer a keepalive.
++        fn keepalive_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
++                cfg::KeepAlive { id: PLAY_KEEPALIVE },
++            )))
++            .ok()?;
++            loop {
++                let (id, body) = peer.recv().ok()?;
++                let id = V767.serverbound_id_up(State::Play, id)?;
++                if let Ok(play::Serverbound::KeepAlive(k)) = play::Serverbound::decode(id, &body) {
++                    assert_eq!(k.id, PLAY_KEEPALIVE);
++                    break;
++                }
++            }
++            log.play_keepalive_answered = true;
++            Some(())
++        }
++
++        /// The stock server, also running mods that register `extra` (the
++        /// server copy of `example_mod`, GOAL.md step 5), then `play`.
++        fn stock_server_with(
++            peer: &mut Connection,
++            log: &mut PeerLog,
++            extra: &[(ConnectionProtocol, &str, Option<Flow>)],
++            play: fn(&mut Connection, &mut PeerLog) -> Option<()>,
++        ) -> Option<()> {
 +            peer.send(&wire_login_finished()).ok()?;
 +            let (ack, _) = peer.recv().ok()?;
 +            assert_eq!(ack, 3, "767 login_acknowledged");
@@ -5772,7 +5894,8 @@ new file mode 100644
 +            .ok()?;
 +            let query = reply_on(peer, log, stock_script::QUERY)?;
 +            log.stage = "neoforge:negotiation";
-+            let (setup, listening) = stock_script::setup_for(&query).expect("stock negotiation");
++            let (setup, listening) =
++                stock_script::setup_with(&query, extra).expect("stock negotiation");
 +            peer.send(&payload(stock_script::SETUP, setup)).ok()?;
 +            reply_on(peer, log, "minecraft:register")?;
 +            peer.send(&payload("minecraft:register", listening)).ok()?;
@@ -5794,20 +5917,7 @@ new file mode 100644
 +                }
 +            }
 +            log.finish_acknowledged = true;
-+            // Play: the actual play loop must answer a keepalive.
-+            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
-+                cfg::KeepAlive { id: PLAY_KEEPALIVE },
-+            )))
-+            .ok()?;
-+            loop {
-+                let (id, body) = peer.recv().ok()?;
-+                let id = V767.serverbound_id_up(State::Play, id)?;
-+                if let Ok(play::Serverbound::KeepAlive(k)) = play::Serverbound::decode(id, &body) {
-+                    assert_eq!(k.id, PLAY_KEEPALIVE);
-+                    break;
-+                }
-+            }
-+            log.play_keepalive_answered = true;
++            play(peer, log)?;
 +            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::Disconnect(
 +                cfg::Disconnect {
 +                    reason: horizon_core::nbt::Tag::String("scripted stock peer done".into()),
@@ -5819,12 +5929,14 @@ new file mode 100644
 +
 +        /// [`explicit_tcp_join`] with the scripted stock server and the events kept.
 +        fn stock_join(profile: &Profile) -> (Result<Reason, Reason>, PeerLog, Vec<Event>) {
-+            use horizon_world::native_load_context::DataLoadOrigin;
-+            let root = std::env::temp_dir().join(format!("horizon-test-play-{}", next_serial()));
-+            std::fs::create_dir_all(&root).unwrap();
-+            std::fs::write(root.join("items.json"), "{}").unwrap();
-+            let resources =
-+                crate::test_resources::item_data(&root, DataLoadOrigin::ClientPreload).unwrap();
++            peer_join(profile, |peer, log| stock_server(peer, log))
++        }
++
++        /// [`stock_join`] with any scripted server.
++        fn peer_join(
++            profile: &Profile,
++            script: fn(&mut Connection, &mut PeerLog) -> Option<()>,
++        ) -> (Result<Reason, Reason>, PeerLog, Vec<Event>) {
 +            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
 +            let port = listener.local_addr().unwrap().port();
 +            let server = std::thread::spawn(move || {
@@ -5836,12 +5948,27 @@ new file mode 100644
 +                peer.recv().unwrap(); // Intention
 +                peer.recv().unwrap(); // Hello
 +                let mut log = PeerLog::default();
-+                let _ = stock_server(&mut peer, &mut log);
++                let _ = script(&mut peer, &mut log);
 +                while peer.recv().is_ok() {
 +                    log.after += 1;
 +                }
 +                log
 +            });
++            let (result, seen) = client_join(profile, &format!("127.0.0.1:{port}"));
++            let log = server.join().unwrap();
++            (result, log, seen)
++        }
++
++        /// The client half of [`peer_join`]: the actual `run` against `addr`
++        /// (a scripted peer, or the isolated loopback test server of
++        /// tests/loopback), returning its result and the events it published.
++        fn client_join(profile: &Profile, addr: &str) -> (Result<Reason, Reason>, Vec<Event>) {
++            use horizon_world::native_load_context::DataLoadOrigin;
++            let root = std::env::temp_dir().join(format!("horizon-test-play-{}", next_serial()));
++            std::fs::create_dir_all(&root).unwrap();
++            std::fs::write(root.join("items.json"), "{}").unwrap();
++            let resources =
++                crate::test_resources::item_data(&root, DataLoadOrigin::ClientPreload).unwrap();
 +            let payloads =
 +                crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
 +            let (send, events) = event_channel();
@@ -5849,7 +5976,7 @@ new file mode 100644
 +            let configuring = Arc::new(AtomicBool::new(true));
 +            let result = run(
 +                None,
-+                &format!("127.0.0.1:{port}"),
++                addr,
 +                "Tester",
 +                None,
 +                cfg::ClientInformation::new(2),
@@ -5877,13 +6004,12 @@ new file mode 100644
 +            if let Some(w) = writer.lock().unwrap().take() {
 +                w.shutdown();
 +            }
-+            let log = server.join().unwrap();
 +            let mut seen = Vec::new();
 +            while let Ok(receipt) = events.try_recv_owned() {
 +                seen.push(receipt.into_parts().0);
 +            }
 +            std::fs::remove_dir_all(root).unwrap();
-+            (result, log, seen)
++            (result, seen)
 +        }
 +
 +        fn test_play_profile(play: bool) -> Profile {
@@ -5988,6 +6114,660 @@ new file mode 100644
 +            assert!(result.is_err());
 +            assert!(!log.finish_acknowledged && !log.play_keepalive_answered);
 +            assert!(!joined(&events));
++        }
++
++        // ---- GOAL.md steps 4-5: the plug, proven on the actual play route ----
++
++        const ECHO_ON_SERVER: &[(ConnectionProtocol, &str, Option<Flow>)] =
++            &[(ConnectionProtocol::Play, example_mod::ECHO, None)];
++        const OTHER: &str = "other_mod:note";
++
++        fn play_payload(channel: &str, data: Vec<u8>) -> Vec<u8> {
++            wire_play_as_v1_21_1(&play::Clientbound::CustomPayload(cfg::CustomPayload {
++                channel: channel.into(),
++                data,
++            }))
++        }
++
++        /// Play for the server copy of `example_mod`: a payload for a mod the
++        /// client does not have, then `example_mod:echo`; wait for the echo
++        /// reply, then a keepalive so every earlier client packet is in.
++        fn echo_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            peer.send(&play_payload(OTHER, b"not for example_mod".to_vec()))
++                .ok()?;
++            peer.send(&play_payload(example_mod::ECHO, example_mod::encode(1, "ping")))
++                .ok()?;
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
++                cfg::KeepAlive { id: PLAY_KEEPALIVE },
++            )))
++            .ok()?;
++            loop {
++                let (id, body) = peer.recv().ok()?;
++                let id = V767.serverbound_id_up(State::Play, id)?;
++                match play::Serverbound::decode(id, &body) {
++                    Ok(play::Serverbound::CustomPayload(p)) => {
++                        log.play_payloads.push((p.channel, p.data))
++                    }
++                    Ok(play::Serverbound::KeepAlive(k)) => {
++                        assert_eq!(k.id, PLAY_KEEPALIVE);
++                        break;
++                    }
++                    _ => {}
++                }
++            }
++            log.play_keepalive_answered = true;
++            Some(())
++        }
++        fn mod_server(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            stock_server_with(peer, log, ECHO_ON_SERVER, echo_play)
++        }
++        /// A stock server WITHOUT the mod that still sends on its channel.
++        fn modless_server(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            stock_server_with(peer, log, &[], echo_play)
++        }
++
++        fn plug_profile() -> (Profile, Arc<TestPlugRoute>, example_mod::Seen) {
++            let route = Arc::new(TestPlugRoute::default());
++            let seen = example_mod::Seen::default();
++            let mod_seen = seen.clone();
++            let profile = Profile::neoforge(
++                "1.21.1",
++                767,
++                "21.1.248",
++                [7; 32],
++                vec![],
++                Arc::new(TestPlugFactory {
++                    pack_sha256: [7; 32],
++                    plug: Box::new(move || example_mod::plug(&mod_seen)),
++                    route: route.clone(),
++                }),
++            )
++            .unwrap()
++            .with_test_only_play()
++            .with_plug_route(route.clone());
++            (profile, route, seen)
++        }
++
++        /// Custom payloads the game received as the ordinary passthrough event.
++        fn passthrough(events: &[Event]) -> Vec<String> {
++            let mut channels = Vec::new();
++            for event in events {
++                let packets: Vec<&Event> = match event {
++                    Event::Bundle(inner) => inner.iter().collect(),
++                    other => vec![other],
++                };
++                for packet in packets {
++                    if let Event::Packet(p) = packet
++                        && let play::Clientbound::CustomPayload(p) = p.as_ref()
++                    {
++                        channels.push(p.channel.clone());
++                    }
++                }
++            }
++            channels
++        }
++
++        #[test]
++        fn scripted_mod_peer_and_example_mod_exchange_one_channel_on_the_play_route() {
++            let (profile, route, seen) = plug_profile();
++            let (result, log, events) = peer_join(&profile, mod_server);
++            let reason = result.unwrap_or_else(|error| panic!("{}", error.text));
++            assert!(reason.text.contains("scripted stock peer done"), "{}", reason.text);
++            assert!(joined(&events) && log.play_keepalive_answered);
++            // The client offered the mod's play channel in its query.
++            assert!(
++                log.configuration
++                    .iter()
++                    .any(|entry| entry == &format!("payload:{}", stock_script::QUERY))
++            );
++            // Server copy -> example_mod: delivered to the registered handler...
++            assert_eq!(*seen.lock().unwrap(), vec![example_mod::encode(1, "ping")]);
++            // ...whose reply reached the server as a play custom payload.
++            assert_eq!(
++                log.play_payloads,
++                vec![(
++                    example_mod::ECHO.to_owned(),
++                    example_mod::encode(2, "pong:ping")
++                )]
++            );
++            // The registered channel never became a passthrough event; the
++            // other mod's payload did, and never reached example_mod.
++            assert_eq!(passthrough(&events), vec![OTHER.to_owned()]);
++            assert!(route.active());
++        }
++
++        #[test]
++        fn without_the_plug_the_same_payload_is_only_passthrough_framing() {
++            // Same peer, step-3 profile with no plug: the echo payload is framed
++            // and handed to the game like any other payload; nothing answers it.
++            let (result, log, events) = peer_join(&test_play_profile(true), mod_server);
++            assert!(result.is_ok() && log.play_keepalive_answered);
++            assert!(log.play_payloads.is_empty(), "no handler, no reply");
++            assert_eq!(
++                passthrough(&events),
++                vec![OTHER.to_owned(), example_mod::ECHO.to_owned()]
++            );
++        }
++
++        #[test]
++        fn a_server_without_the_mod_sending_on_its_channel_ends_the_connection() {
++            let (profile, _, seen) = plug_profile();
++            let (result, log, events) = peer_join(&profile, modless_server);
++            let error = result.err().expect("unnegotiated plug channel refused");
++            assert!(error.text.contains("play/plug: plug_payload_refused"), "{}", error.text);
++            assert!(log.finish_acknowledged && joined(&events));
++            assert!(seen.lock().unwrap().is_empty(), "never delivered");
++            assert!(log.play_payloads.is_empty());
++            assert!(!passthrough(&events).contains(&example_mod::ECHO.to_owned()));
++        }
++
++        // ---- GOAL.md step 5: the isolated loopback test server (tests/loopback) ----
++
++        /// Disconnect reason of tests/loopback/echo_mod (EchoMod.OK_REASON).
++        const LOOPBACK_OK: &str = "horizon loopback echo ok";
++
++        /// Scripted twin of tests/loopback/echo_mod: on join it sends (1, "ping")
++        /// on `example_mod:echo`, waits for (2, "pong:ping"), then disconnects
++        /// with [`LOOPBACK_OK`]. Returns `None` so no other disconnect follows.
++        fn loopback_twin_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            peer.send(&play_payload(example_mod::ECHO, example_mod::encode(1, "ping")))
++                .ok()?;
++            loop {
++                let (id, body) = peer.recv().ok()?;
++                let id = V767.serverbound_id_up(State::Play, id)?;
++                if let Ok(play::Serverbound::CustomPayload(p)) = play::Serverbound::decode(id, &body)
++                {
++                    log.play_payloads.push((p.channel, p.data));
++                    break;
++                }
++            }
++            let ok = log.play_payloads
++                == [(example_mod::ECHO.to_owned(), example_mod::encode(2, "pong:ping"))];
++            let reason = if ok { LOOPBACK_OK } else { "horizon loopback echo unexpected" };
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::Disconnect(
++                cfg::Disconnect {
++                    reason: horizon_core::nbt::Tag::String(reason.into()),
++                },
++            )))
++            .ok()?;
++            None
++        }
++        fn loopback_twin(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            stock_server_with(peer, log, ECHO_ON_SERVER, loopback_twin_play)
++        }
++
++        /// What the live loopback run must show, checked first on the twin.
++        fn assert_loopback_echo(
++            result: Result<Reason, Reason>,
++            seen: &example_mod::Seen,
++            route: &TestPlugRoute,
++        ) {
++            let reason = result.unwrap_or_else(|error| panic!("{}", error.text));
++            assert!(reason.text.contains(LOOPBACK_OK), "{}", reason.text);
++            assert_eq!(*seen.lock().unwrap(), vec![example_mod::encode(1, "ping")]);
++            assert!(route.active());
++        }
++
++        #[test]
++        fn scripted_twin_of_the_loopback_echo_mod_ends_with_its_ok_reason() {
++            let (profile, route, seen) = plug_profile();
++            let (result, log, events) = peer_join(&profile, loopback_twin);
++            assert!(joined(&events) && log.finish_acknowledged);
++            assert!(passthrough(&events).is_empty(), "echo never passthrough");
++            assert_loopback_echo(result, &seen, &route);
++        }
++
++        /// The loopback address the operator gave, refused unless it is loopback.
++        fn loopback_addr(value: &str) -> Result<std::net::SocketAddr, String> {
++            let addr: std::net::SocketAddr = value
++                .parse()
++                .map_err(|_| format!("HORIZON_LOOPBACK_ADDR {value:?} is not ip:port"))?;
++            if !addr.ip().is_loopback() {
++                return Err(format!("HORIZON_LOOPBACK_ADDR {addr} is not loopback; refused"));
++            }
++            Ok(addr)
++        }
++
++        #[test]
++        fn the_live_loopback_runner_refuses_any_non_loopback_address() {
++            assert!(loopback_addr("127.0.0.1:25565").is_ok());
++            assert!(loopback_addr("[::1]:25565").is_ok());
++            for bad in ["10.0.0.5:25565", "192.168.1.2:25565", "8.8.8.8:25565", "example.org:25565", ""] {
++                assert!(loopback_addr(bad).is_err(), "{bad}");
++            }
++        }
++
++        /// GOAL.md step 5, operator-run only (tests/loopback/OPERATOR.md): the
++        /// same assertions as the twin, against an isolated NeoForge 21.1.248
++        /// loopback test server running tests/loopback/echo_mod. Never a real
++        /// server; ignored so no ordinary test run ever connects anywhere.
++        #[test]
++        #[ignore = "needs the operator's isolated loopback test server (tests/loopback)"]
++        fn live_loopback_echo_mod_and_example_mod_exchange_one_channel() {
++            let value = std::env::var("HORIZON_LOOPBACK_ADDR").unwrap_or_default();
++            let addr = loopback_addr(&value).unwrap_or_else(|error| panic!("{error}"));
++            let (profile, route, seen) = plug_profile();
++            let (result, _events) = client_join(&profile, &addr.to_string());
++            assert_loopback_echo(result, &seen, &route);
++        }
++
++        /// GOAL.md step 6: what the actual `run` published while it stayed in a
++        /// world. Counts only; no packet body is kept beyond these fields.
++        #[derive(Debug, Default)]
++        struct WorldTally {
++            joined: bool,
++            /// Decoded play packets by name, in name order.
++            counts: std::collections::BTreeMap<&'static str, usize>,
++            decode_errors: Vec<String>,
++            login_player: Option<i32>,
++            first_chunk: Option<(i32, i32)>,
++            /// AddEntity (entity id, pinned entity type id, position).
++            entities: Vec<(i32, i32, [f64; 3])>,
++            /// UpdateAttributes: (entity id, (pinned attribute id as delivered, base)).
++            attributes: Vec<(i32, Vec<(i32, f64)>)>,
++            /// Chunk (0, 0), section 0 (y -64..-49): the column at x 0 z 0 as
++            /// pinned state ids, and whether all 256 columns equal it.
++            chunk_column: Option<(Vec<i32>, bool)>,
++            /// BlockUpdate: (position, pinned state id).
++            block_updates: Vec<([i32; 3], i32)>,
++            /// Event::Bundle groups seen (their packets are tallied too).
++            bundles: usize,
++            /// Items in slots: (container, slot, pinned item id, count).
++            slots: Vec<(i32, i32, i32, i32)>,
++            /// ContainerSetContent: (container, slots, non-empty slots).
++            containers: Vec<(i32, usize, usize)>,
++            unknown_ids: std::collections::BTreeSet<i32>,
++            /// Commands: (nodes, root children's names, `/config showfile`'s children).
++            commands: Vec<(usize, Vec<String>, Option<Vec<String>>)>,
++            /// SystemChat bodies: the printable ASCII of each one's NBT bytes
++            /// (other bytes as `.`), cut to 300 characters.
++            system_chat: Vec<String>,
++        }
++
++        impl WorldTally {
++            fn take(&mut self, event: Event) {
++                match event {
++                    Event::Joined { .. } => self.joined = true,
++                    Event::DecodeError(error) => self.decode_errors.push(error),
++                    // A server bundle (an entity's spawn travels in one) arrives whole.
++                    Event::Bundle(events) => {
++                        self.bundles += 1;
++                        for event in events.into_vec() {
++                            self.take(event);
++                        }
++                    }
++                    Event::Packet(packet) => {
++                        *self.counts.entry(packet.name()).or_default() += 1;
++                        match *packet {
++                            play::Clientbound::Login(l) => self.login_player = Some(l.player_id),
++                            play::Clientbound::LevelChunkWithLight(c) => {
++                                self.first_chunk.get_or_insert((c.x, c.z));
++                                if (c.x, c.z) == (0, 0) && self.chunk_column.is_none() {
++                                    self.chunk_column = Some(section_zero_column(&c.chunk));
++                                }
++                            }
++                            play::Clientbound::AddEntity(e) => {
++                                self.entities.push((e.id, e.kind, e.position))
++                            }
++                            play::Clientbound::UpdateAttributes(a) => self.attributes.push((
++                                a.id,
++                                a.values.iter().map(|v| (v.attribute, v.base)).collect(),
++                            )),
++                            play::Clientbound::BlockUpdate(b) => {
++                                self.block_updates.push((b.pos, b.state))
++                            }
++                            play::Clientbound::ContainerSetSlot(c) => {
++                                if let Some(item) = &c.item {
++                                    self.slots
++                                        .push((c.container, c.slot.into(), item.item, item.count));
++                                }
++                            }
++                            play::Clientbound::ContainerSetContent(c) => {
++                                let filled = c.items.iter().filter(|i| i.is_some()).count();
++                                self.containers.push((c.container, c.items.len(), filled));
++                                for (slot, item) in c.items.iter().enumerate() {
++                                    if let Some(item) = item {
++                                        self.slots
++                                            .push((c.container, slot as i32, item.item, item.count));
++                                    }
++                                }
++                            }
++                            play::Clientbound::Unknown(id, _) => {
++                                self.unknown_ids.insert(id);
++                            }
++                            play::Clientbound::Commands(tree) => {
++                                let names = |i: i32| -> Vec<String> {
++                                    tree.nodes
++                                        .get(i as usize)
++                                        .map(|n| {
++                                            n.children
++                                                .iter()
++                                                .filter_map(|&c| tree.nodes.get(c as usize))
++                                                .map(|c| c.name.clone())
++                                                .collect()
++                                        })
++                                        .unwrap_or_default()
++                                };
++                                let child = |i: i32, name: &str| {
++                                    tree.nodes.get(i as usize).and_then(|n| {
++                                        n.children.iter().copied().find(|&c| {
++                                            tree.nodes.get(c as usize).is_some_and(|c| c.name == name)
++                                        })
++                                    })
++                                };
++                                let showfile = child(tree.root, "config")
++                                    .and_then(|config| child(config, "showfile"))
++                                    .map(names);
++                                self.commands.push((tree.nodes.len(), names(tree.root), showfile));
++                            }
++                            play::Clientbound::SystemChat(chat) => {
++                                let mut w = horizon_protocol::buf::Writer::new();
++                                w.nbt(&chat.content);
++                                let shown: String = w
++                                    .data
++                                    .iter()
++                                    .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
++                                    .take(300)
++                                    .collect();
++                                self.system_chat.push(shown);
++                            }
++                            _ => {}
++                        }
++                    }
++                    _ => {}
++                }
++            }
++        }
++
++        /// Section 0 of a delivered (pinned) chunk: column x 0 z 0 bottom up,
++        /// and whether every column of the section equals it.
++        fn section_zero_column(chunk: &horizon_protocol::chunk::ChunkData) -> (Vec<i32>, bool) {
++            let bits = horizon_protocol::adapter::ServerVersion::V1_21_1
++                .ids()
++                .unwrap()
++                .state_bits()
++                .1;
++            let mut r = horizon_protocol::buf::Reader::new(&chunk.buffer);
++            let Ok(section) = horizon_protocol::chunk::Section::read(&mut r, bits, 0) else {
++                return (Vec::new(), false);
++            };
++            let at = |x: usize, y: usize, z: usize| section.states.get((y * 16 + z) * 16 + x);
++            let column: Vec<i32> = (0..16).map(|y| at(0, y, 0)).collect();
++            let uniform = (0..16).all(|x| (0..16).all(|z| (0..16).all(|y| at(x, y, z) == column[y])));
++            (column, uniform)
++        }
++
++        /// The actual `run` against `addr` for `stay`, then a client-side close.
++        /// Events are drained while it runs so the ingress budget never fills.
++        /// `Ok(None)`: still connected at the deadline (the client closed it);
++        /// `Ok(Some(reason))` / `Err(reason)`: the session ended before it.
++        fn stay_in_world(
++            profile: &Profile,
++            addr: &str,
++            stay: Duration,
++            command: Option<String>,
++        ) -> (Result<Option<Reason>, Reason>, Duration, WorldTally, Option<String>) {
++            use horizon_world::native_load_context::DataLoadOrigin;
++            let root = std::env::temp_dir().join(format!("horizon-test-world-{}", next_serial()));
++            std::fs::create_dir_all(&root).unwrap();
++            std::fs::write(root.join("items.json"), "{}").unwrap();
++            let resources =
++                crate::test_resources::item_data(&root, DataLoadOrigin::ClientPreload).unwrap();
++            let payloads =
++                crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
++            let (send, events) = event_channel();
++            let writer: Arc<Mutex<Option<crate::net::queued_writer::QueuedWriter>>> =
++                Arc::new(Mutex::new(None));
++            let configuring = Arc::new(AtomicBool::new(true));
++            let done = Arc::new(AtomicBool::new(false));
++            let closed_by_client = Arc::new(AtomicBool::new(false));
++            let in_world = Arc::new(AtomicBool::new(false));
++            let command_sent: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
++            let drain = {
++                let (done, in_world) = (done.clone(), in_world.clone());
++                std::thread::spawn(move || {
++                    let mut tally = WorldTally::default();
++                    loop {
++                        match events.recv_timeout_owned(Duration::from_millis(50)) {
++                            Ok(receipt) => {
++                                tally.take(receipt.into_parts().0);
++                                if tally.first_chunk.is_some() && !tally.commands.is_empty() {
++                                    in_world.store(true, Ordering::Release);
++                                }
++                            }
++                            Err(_) if done.load(Ordering::Acquire) => break,
++                            Err(_) => {}
++                        }
++                    }
++                    while let Ok(receipt) = events.try_recv_owned() {
++                        tally.take(receipt.into_parts().0);
++                    }
++                    tally
++                })
++            };
++            let closer = {
++                let (writer, done, closed) = (writer.clone(), done.clone(), closed_by_client.clone());
++                let (in_world, sent) = (in_world.clone(), command_sent.clone());
++                std::thread::spawn(move || {
++                    let start = std::time::Instant::now();
++                    while start.elapsed() < stay && !done.load(Ordering::Acquire) {
++                        // Once, a few seconds after the first chunk and the command tree:
++                        // one ordinary permission-0 command, as the chat screen sends it.
++                        if let Some(command) = command.as_deref()
++                            && sent.lock().unwrap().is_none()
++                            && in_world.load(Ordering::Acquire)
++                            && start.elapsed() >= Duration::from_secs(10)
++                        {
++                            let body = play::Serverbound::ChatCommand(play::ChatCommand {
++                                command: command.into(),
++                            })
++                            .encode();
++                            let result = match writer.lock().unwrap().as_ref() {
++                                Some(w) => w.send(&body).map_err(|e| e.to_string()),
++                                None => Err("no writer".into()),
++                            };
++                            *sent.lock().unwrap() = Some(format!("/{command}: {result:?}"));
++                        }
++                        std::thread::sleep(Duration::from_millis(50));
++                    }
++                    if !done.load(Ordering::Acquire) {
++                        closed.store(true, Ordering::Release);
++                        if let Some(w) = writer.lock().unwrap().as_ref() {
++                            w.shutdown();
++                        }
++                    }
++                })
++            };
++            let start = std::time::Instant::now();
++            let result = run(
++                None,
++                addr,
++                "Tester",
++                None,
++                cfg::ClientInformation::new(2),
++                &Language::new(),
++                &send,
++                &writer,
++                &configuring,
++                &Mutex::new(None),
++                &Cookies::default(),
++                &crate::lod_net::Inbox::default(),
++                false,
++                &resources,
++                false,
++                &Arc::new(Mutex::new(None)),
++                &payloads,
++                &AtomicU8::new(Reached::Connecting as u8),
++                Some(profile),
++            );
++            let elapsed = start.elapsed();
++            done.store(true, Ordering::Release);
++            closer.join().unwrap();
++            if let Some(w) = writer.lock().unwrap().take() {
++                w.shutdown();
++            }
++            drop(send);
++            let tally = drain.join().unwrap();
++            let command_sent = command_sent.lock().unwrap().take();
++            std::fs::remove_dir_all(root).unwrap();
++            let result = if closed_by_client.load(Ordering::Acquire) {
++                Ok(None)
++            } else {
++                result.map(Some)
++            };
++            (result, elapsed, tally, command_sent)
++        }
++
++        /// HORIZON_WORLD_EXPECT=content: the operator's console, after the join,
++        /// ran exactly (tests/loopback/OPERATOR.md, step 6 content):
++        ///   setblock 3 -60 3 minecraft:gold_block
++        ///   summon minecraft:pig 5.5 -60 5.5 {NoAI:1b}
++        ///   give Tester minecraft:crafting_table 3
++        ///   attribute Tester minecraft:player.sneaking_speed base set 0.45
++        /// Raw 1.21.1 ids are from that server jar's own data reports
++        /// (`--reports`, 1.21.1): states bedrock 79, dirt 10, grass_block
++        /// snowy=false 9, gold_block 2091; attribute player.sneaking_speed 25.
++        /// The pinned item and entity ids are Horizon's own pinned constants
++        /// (horizon-protocol adapter/pinned_ids.rs): CRAFTING_TABLE 405, PIG 101,
++        /// independent of the 1.21.1 tables. Pinned block states and attributes
++        /// have no such independent table here: they are checked through the
++        /// adapter's 1.21.1 runs (up of the report id), so a wrong run would
++        /// pass for them.
++        fn expect_stock_content(tally: &WorldTally) {
++            let ids = horizon_protocol::adapter::ServerVersion::V1_21_1.ids().unwrap();
++            let state = |raw: i32| ids.block_state.up(raw).unwrap();
++            let (bedrock, dirt, grass, air) = (state(79), state(10), state(9), 0);
++            let mut column = vec![bedrock, dirt, dirt, grass];
++            column.extend([air; 12]);
++            assert_eq!(
++                tally.chunk_column,
++                Some((column, true)),
++                "superflat section 0: bedrock, 2 dirt, grass_block, air"
++            );
++            assert!(
++                tally.block_updates.contains(&([3, -60, 3], state(2091))),
++                "gold_block at 3 -60 3: {:?}",
++                tally.block_updates
++            );
++            assert!(
++                tally.slots.iter().any(|&(c, _, item, count)| c == 0 && item == 405 && count == 3),
++                "3 crafting tables in the player inventory: {:?}",
++                tally.slots
++            );
++            assert!(
++                tally
++                    .entities
++                    .iter()
++                    .any(|&(_, kind, p)| kind == 101 && p == [5.5, -60.0, 5.5]),
++                "a pig at 5.5 -60 5.5: {:?}",
++                tally.entities
++            );
++            let sneaking = ids.attribute.up(25).unwrap();
++            assert!(
++                tally
++                    .attributes
++                    .iter()
++                    .any(|(id, v)| *id == tally.login_player.unwrap_or(-1)
++                        && v.contains(&(sneaking, 0.45))),
++                "player.sneaking_speed 0.45 as pinned {sneaking}: {:?}",
++                tally.attributes
++            );
++            // The console also set NeoForge's swim_speed 1.25, nametag_distance 33
++            // and creative_flight 1 (raw 31..33, which the pinned client lacks).
++            // None may arrive under a vanilla attribute's pinned id.
++            for (_, values) in &tally.attributes {
++                for &(id, base) in values {
++                    assert!(
++                        !(id == sneaking && base == 1.25),
++                        "swim_speed delivered as sneaking_speed: {:?}",
++                        tally.attributes
++                    );
++                    assert!(
++                        ![33.0, 1.0].contains(&base)
++                            || ![ids.attribute.up(26).unwrap(), ids.attribute.up(27).unwrap()]
++                                .contains(&id),
++                        "a NeoForge attribute delivered as a vanilla one: {:?}",
++                        tally.attributes
++                    );
++                }
++            }
++        }
++
++        /// GOAL.md step 6, operator-run only: join an isolated stock NeoForge
++        /// 21.1.248 loopback test server (no mods, empty flat world) on the
++        /// test profile, stay HORIZON_WORLD_STAY_SECS (default 40, past two
++        /// server keepalives), then close from the client. Prints the tally;
++        /// passes only if the session was still up at the deadline and the
++        /// first chunk arrived. Never a real server.
++        #[test]
++        #[ignore = "needs the operator's isolated stock loopback test server (tests/loopback)"]
++        fn live_stock_empty_world_stays_through_spawn() {
++            let value = std::env::var("HORIZON_LOOPBACK_ADDR").unwrap_or_default();
++            let addr = loopback_addr(&value).unwrap_or_else(|error| panic!("{error}"));
++            let stay = std::env::var("HORIZON_WORLD_STAY_SECS")
++                .ok()
++                .and_then(|s| s.parse().ok())
++                .unwrap_or(40);
++            // HORIZON_WORLD_COMMAND: the command sent once in world (default `list`;
++            // empty sends none). Never an operator command: the tester has level 0.
++            let command = match std::env::var("HORIZON_WORLD_COMMAND") {
++                Ok(c) if c.is_empty() => None,
++                Ok(c) => Some(c),
++                Err(_) => Some("list".to_owned()),
++            };
++            let (result, elapsed, tally, command_sent) = stay_in_world(
++                &test_play_profile(true),
++                &addr.to_string(),
++                Duration::from_secs(stay),
++                command.clone(),
++            );
++            let shown = match &result {
++                Ok(None) => "connected at deadline, closed by client".to_owned(),
++                Ok(Some(r)) => format!("ended text={:?} key={:?}", r.text, r.key),
++                Err(r) => format!("failed text={:?} key={:?}", r.text, r.key),
++            };
++            println!("HORIZON_WORLD result={shown} elapsed_ms={}", elapsed.as_millis());
++            println!("HORIZON_WORLD joined={} login_player={:?} first_chunk={:?}", tally.joined, tally.login_player, tally.first_chunk);
++            println!("HORIZON_WORLD counts={:?}", tally.counts);
++            println!("HORIZON_WORLD entities={:?} bundles={}", tally.entities, tally.bundles);
++            println!("HORIZON_WORLD chunk_0_0_section_0_column={:?}", tally.chunk_column);
++            println!("HORIZON_WORLD block_updates={:?}", tally.block_updates);
++            println!("HORIZON_WORLD slots={:?}", tally.slots);
++            println!("HORIZON_WORLD attributes={:?}", tally.attributes);
++            println!("HORIZON_WORLD containers={:?}", tally.containers);
++            println!("HORIZON_WORLD unknown_ids={:?}", tally.unknown_ids);
++            for (nodes, root, showfile) in &tally.commands {
++                println!("HORIZON_WORLD commands nodes={nodes} root_children={} showfile_children={showfile:?}", root.len());
++                println!("HORIZON_WORLD commands root={root:?}");
++            }
++            println!("HORIZON_WORLD command_sent={command_sent:?}");
++            for chat in &tally.system_chat {
++                println!("HORIZON_WORLD system_chat={chat}");
++            }
++            for error in &tally.decode_errors {
++                println!("HORIZON_WORLD decode_error={error}");
++            }
++            assert!(tally.joined, "Joined published");
++            assert!(matches!(result, Ok(None)), "still connected at the deadline: {shown}");
++            assert!(tally.first_chunk.is_some(), "first chunk decoded");
++            assert!(!tally.commands.is_empty(), "command tree decoded");
++            assert!(tally.decode_errors.is_empty(), "no decode errors");
++            if std::env::var("HORIZON_WORLD_EXPECT").as_deref() == Ok("content") {
++                expect_stock_content(&tally);
++            }
++            if command.as_deref() == Some("list") {
++                assert!(
++                    command_sent.as_deref().is_some_and(|s| s.ends_with("Ok(())")),
++                    "command sent: {command_sent:?}"
++                );
++                assert!(
++                    tally
++                        .system_chat
++                        .iter()
++                        .any(|c| c.contains("commands.list.players") && c.contains("Tester")),
++                    "the server answered /list"
++                );
++            }
 +        }
 +    }
 +}
@@ -6291,7 +7071,7 @@ diff --git a/crates/horizon-client/src/net/queued_writer.rs b/crates/horizon-cli
 diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-protocol/src/adapter/session.rs
 --- a/crates/horizon-protocol/src/adapter/session.rs
 +++ b/crates/horizon-protocol/src/adapter/session.rs
-@@ -8,8 +8,8 @@
+@@ -8,12 +8,15 @@
  use std::{
      collections::{HashMap, VecDeque},
      sync::{
@@ -6302,7 +7082,14 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
      },
  };
 
-@@ -42,6 +42,9 @@
+ use super::{ServerVersion, translate};
++
++mod neoforge_attributes;
++mod neoforge_commands;
+ use crate::{
+     Result, State,
+     buf::{Reader, Writer},
+@@ -42,6 +45,9 @@
 
  /// Shared by a connection's reader and writer.
  pub struct Session {
@@ -6312,7 +7099,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
      pub version: ServerVersion,
      /// Dimension of the last play login or respawn, for older packets with only a local block position.
      pub(super) dimension: Mutex<String>,
-@@ -71,9 +74,63 @@
+@@ -71,9 +77,63 @@
      pub(super) outgoing: Mutex<Vec<Vec<u8>>>,
  }
 
@@ -6376,7 +7163,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
              version,
              dimension: Mutex::new("minecraft:overworld".into()),
              local_player: Mutex::new(None),
-@@ -103,9 +160,25 @@
+@@ -103,9 +163,25 @@
          from_u8(self.writing.load(Ordering::Acquire))
      }
      fn set_reading(&self, state: State) {
@@ -6402,7 +7189,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          self.writing.store(to_u8(state), Ordering::Release);
      }
 
-@@ -143,6 +216,9 @@
+@@ -143,6 +219,9 @@
      /// A packet the server sent, as the pinned version numbers and lays it out. `None` drops it: Horizon
      /// knows no such packet.
      pub fn clientbound(&self, id: i32, payload: Vec<u8>) -> Result<Option<(i32, Vec<u8>)>> {
@@ -6412,7 +7199,65 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          let state = self.reading();
          let recipe_book = if self.version.at_most(ServerVersion::V1_20_3) {
              63
-@@ -210,6 +286,9 @@
+@@ -176,6 +255,27 @@
+             }
+             _ => {}
+         }
++        // The explicit early profile connects as NeoForge, so a 21.1.248 server sends its own
++        // argument types; prune them as NeoForge's CommandTreeCleaner does for vanilla clients.
++        let payload = if state == State::Play
++            && pinned == ids::play::clientbound::COMMANDS
++            && self.version == ServerVersion::V1_21_1
++            && self.configuration_is_ordered()
++        {
++            self.without_neoforge_arguments(payload)
++        } else {
++            payload
++        };
++        // Likewise its own attributes, which would otherwise land on vanilla ones' pinned ids.
++        let payload = if state == State::Play
++            && pinned == ids::play::clientbound::UPDATE_ATTRIBUTES
++            && self.version == ServerVersion::V1_21_1
++            && self.configuration_is_ordered()
++        {
++            self.without_neoforge_attributes(pinned, payload)
++        } else {
++            payload
++        };
+         // A packet the translation can't read goes on as it came, as an unknown packet would: Horizon's
+         // own reader then skips it or reports it, rather than the connection dropping here.
+         let translated = match translate::clientbound(self, state, pinned, &payload) {
+@@ -207,9 +307,39 @@
+         Ok(translated)
+     }
+
++    fn without_neoforge_attributes(&self, pinned: i32, payload: Vec<u8>) -> Vec<u8> {
++        let Some(ids) = self.version.ids() else {
++            return payload;
++        };
++        match neoforge_attributes::without_unmapped(ids, pinned, &payload) {
++            Ok(Some(kept)) => kept,
++            Ok(None) => payload,
++            Err(e) => {
++                log::warn!("Horizon: attributes not filtered: {e}; the packet goes on as sent");
++                payload
++            }
++        }
++    }
++    fn without_neoforge_arguments(&self, payload: Vec<u8>) -> Vec<u8> {
++        let Some(ids) = self.version.ids() else {
++            return payload;
++        };
++        match neoforge_commands::prune(ids, &payload) {
++            Ok(Some(pruned)) => pruned,
++            Ok(None) => payload,
++            Err(e) => {
++                log::warn!("Horizon: {e}; the tree goes on as sent");
++                payload
++            }
++        }
++    }
++
      /// A packet body (VarInt id + payload) Horizon sends, as this server numbers and lays it out. `None`:
      /// the server has no such packet, so nothing is sent.
      pub fn serverbound(&self, body: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -6422,7 +7267,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          let state = self.writing();
          let mut r = Reader::new(body);
          let id = r.varint()?;
-@@ -240,10 +319,16 @@
+@@ -240,10 +370,16 @@
 
      /// A packet the translation made that Horizon reads next, already in the pinned version's numbering.
      pub fn next_incoming(&self) -> Option<(i32, Vec<u8>)> {
@@ -6439,7 +7284,7 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
          std::mem::take(&mut *self.outgoing.lock().unwrap())
      }
 
-@@ -545,3 +630,90 @@
+@@ -545,3 +681,90 @@
          assert_eq!(sent, vec![49, 7]);
      }
  }
@@ -6528,6 +7373,618 @@ diff --git a/crates/horizon-protocol/src/adapter/session.rs b/crates/horizon-pro
 +            )
 +            .unwrap();
 +        assert_eq!(server.recv().unwrap(), (7, vec![0]));
++    }
++}
+diff --git a/crates/horizon-protocol/src/adapter/session/neoforge_attributes.rs b/crates/horizon-protocol/src/adapter/session/neoforge_attributes.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-protocol/src/adapter/session/neoforge_attributes.rs
+@@ -0,0 +1,120 @@
++//! The explicit early profile only: NeoForge 21.1.248's own attributes in a
++//! protocol 767 `update_attributes` packet.
++//!
++//! Vanilla 1.21.1 has 31 attributes (raw 0..=30). NeoForge 21.1.248 adds
++//! `neoforge:swim_speed`, `neoforge:nametag_distance` and
++//! `neoforge:creative_flight` after them (raw 31..=33, observed live). The
++//! pinned client has no such attributes, and the 1.21.1 adapter keeps an
++//! unmapped id as it is, so raw 31..=33 arrived as the pinned ids of
++//! `player.sneaking_speed`, `zombie.spawn_reinforcements` and `step_height`.
++//! A vanilla client never sees them: NeoForge's `VanillaConnectionNetworkFilter`
++//! removes non-vanilla attributes from this packet. [`without_unmapped`] does
++//! the same before the adapter renumbers it.
++use crate::{Result, packets::play};
++
++use super::super::ids::Ids;
++
++/// The packet without attributes the 1.21.1 table does not map.
++/// `Ok(None)`: every attribute is mapped; the payload goes on unchanged.
++pub(super) fn without_unmapped(ids: &'static Ids, pinned_id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
++    // Protocol 767 lays this packet out as the pinned one; only the attribute ids differ.
++    let play::Clientbound::UpdateAttributes(mut packet) = play::Clientbound::decode(pinned_id, payload)?
++    else {
++        return Err(crate::Error::new("not update_attributes"));
++    };
++    let before = packet.values.len();
++    packet.values.retain(|v| ids.attribute.up(v.attribute).is_some());
++    if packet.values.len() == before {
++        return Ok(None);
++    }
++    let body = play::Clientbound::UpdateAttributes(packet).encode();
++    let mut r = crate::buf::Reader::new(&body);
++    r.varint()?;
++    Ok(Some(r.rest().to_vec()))
++}
++
++#[cfg(test)]
++mod neoforge_attribute_tests {
++    use super::super::Session;
++    use super::*;
++    use crate::{State, adapter::ServerVersion, ids::play::clientbound::UPDATE_ATTRIBUTES};
++    use std::sync::atomic::Ordering;
++
++    fn payload(values: &[(i32, f64)]) -> Vec<u8> {
++        let body = play::Clientbound::UpdateAttributes(play::UpdateAttributes {
++            id: 1,
++            values: values
++                .iter()
++                .map(|&(attribute, base)| play::AttributeSnapshot {
++                    attribute,
++                    base,
++                    modifiers: vec![],
++                })
++                .collect(),
++        })
++        .encode();
++        let mut r = crate::buf::Reader::new(&body);
++        r.varint().unwrap();
++        r.rest().to_vec()
++    }
++
++    /// The 1.21.1 packet id that the adapter maps to pinned update_attributes.
++    fn raw_id() -> i32 {
++        (0..256)
++            .find(|&id| ServerVersion::V1_21_1.clientbound_id(State::Play, id) == Some(UPDATE_ATTRIBUTES))
++            .unwrap()
++    }
++
++    fn session(ordered: bool) -> Session {
++        let session = Session::new(ServerVersion::V1_21_1);
++        session.ordered_configuration.store(ordered, Ordering::Release);
++        session.set_reading(State::Play);
++        session.set_writing(State::Play);
++        session
++    }
++
++    fn delivered(ordered: bool, values: &[(i32, f64)]) -> Vec<(i32, f64)> {
++        let (id, body) = session(ordered).clientbound(raw_id(), payload(values)).unwrap().unwrap();
++        let play::Clientbound::UpdateAttributes(p) = play::Clientbound::decode(id, &body).unwrap() else {
++            panic!("expected update_attributes");
++        };
++        p.values.iter().map(|v| (v.attribute, v.base)).collect()
++    }
++
++    fn up(raw: i32) -> i32 {
++        ServerVersion::V1_21_1.ids().unwrap().attribute.up(raw).unwrap()
++    }
++
++    #[test]
++    fn explicit_profile_drops_neoforge_attributes_seen_live() {
++        // As observed: sneaking_speed (raw 25) 0.45, then swim_speed (31) 1.25,
++        // nametag_distance (32) 33 and creative_flight (33) 1.
++        let values = [(25, 0.45), (31, 1.25), (32, 33.0), (33, 1.0)];
++        assert_eq!(delivered(true, &values), [(up(25), 0.45)]);
++    }
++
++    #[test]
++    fn without_the_explicit_profile_the_collision_is_unchanged() {
++        // The route this change leaves alone: raw 31 lands on sneaking_speed's id.
++        let delivered = delivered(false, &[(25, 0.45), (31, 1.25)]);
++        assert_eq!(delivered, [(up(25), 0.45), (31, 1.25)]);
++        assert_eq!(up(25), 31);
++    }
++
++    #[test]
++    fn vanilla_attributes_are_left_byte_identical() {
++        let values: Vec<(i32, f64)> = (0..31).map(|raw| (raw, raw as f64)).collect();
++        let ids = ServerVersion::V1_21_1.ids().unwrap();
++        assert_eq!(without_unmapped(ids, UPDATE_ATTRIBUTES, &payload(&values)).unwrap(), None);
++        let (raw, body) = (raw_id(), payload(&values));
++        assert_eq!(
++            session(true).clientbound(raw, body.clone()).unwrap(),
++            session(false).clientbound(raw, body).unwrap()
++        );
++    }
++
++    #[test]
++    fn only_neoforge_attributes_leave_an_empty_update() {
++        assert_eq!(delivered(true, &[(31, 1.25), (33, 1.0)]), []);
++    }
++}
+diff --git a/crates/horizon-protocol/src/adapter/session/neoforge_commands.rs b/crates/horizon-protocol/src/adapter/session/neoforge_commands.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-protocol/src/adapter/session/neoforge_commands.rs
+@@ -0,0 +1,482 @@
++//! The explicit early profile only: NeoForge 21.1.248's own argument types in a
++//! protocol 767 `Commands` tree.
++//!
++//! NeoForge registers four `command_argument_type` entries after vanilla 1.21.1's
++//! 54 (raw 0..=53): 54 `neoforge:test_argument`, 55 `neoforge:test_class`,
++//! 56 `neoforge:enum` (one UTF string property, the enum class name) and
++//! 57 `neoforge:modid`; the other three have no properties. A vanilla client
++//! never receives them: NeoForge's `VanillaConnectionNetworkFilter` runs
++//! `CommandTreeCleaner.cleanArgumentTypes` first. The explicit profile connects
++//! as a NeoForge client, so the server sends them, and the pinned client has no
++//! parser for them.
++//!
++//! [`prune`] does in wire form what `CommandTreeCleaner` does, before the 1.21.1
++//! adapter renumbers the tree. From the root it follows children but drops an
++//! argument node of one of these types, together with everything reachable only
++//! through it. It follows every redirect as it is. Kept nodes keep their bytes;
++//! only child lists, redirects and the root index are renumbered.
++use crate::{
++    Result,
++    buf::{Reader, Writer},
++    packets::play::{ArgumentProperties, MAX_COMMAND_NODES},
++};
++
++use super::super::ids::{self as remap, Ids, Way};
++
++/// The first and last NeoForge-only raw argument type ids on 21.1.248.
++pub(super) const NEOFORGE_TYPES: std::ops::RangeInclusive<i32> = 54..=57;
++/// `neoforge:enum`: its property is the enum's class name.
++const NEOFORGE_ENUM: i32 = 56;
++
++struct RawNode<'a> {
++    flags: u8,
++    children: Vec<i32>,
++    redirect: Option<i32>,
++    /// Name, parser, properties and suggestions exactly as sent.
++    tail: &'a [u8],
++    neoforge: bool,
++}
++
++fn refuse(why: &str) -> crate::Error {
++    crate::Error::new(format!("NeoForge command tree not pruned: {why}"))
++}
++
++/// The protocol 767 tree in `payload` without NeoForge's argument nodes.
++/// `Ok(None)`: it has none, so the payload goes on unchanged. `Err`: the tree is
++/// not one this can prune safely (an unknown argument type, an index outside the
++/// tree, a kept redirect into a NeoForge argument, trailing bytes); the caller
++/// then keeps the existing behaviour.
++pub(super) fn prune(ids: &'static Ids, payload: &[u8]) -> Result<Option<Vec<u8>>> {
++    let mut r = Reader::new(payload);
++    let n = r.count(r.remaining().min(MAX_COMMAND_NODES))?;
++    let mut nodes = Vec::with_capacity(n.min(4096));
++    for _ in 0..n {
++        let flags = r.u8()?;
++        let count = r.count(r.remaining())?;
++        let children = (0..count).map(|_| r.varint()).collect::<Result<Vec<_>>>()?;
++        let redirect = if flags & 8 != 0 {
++            Some(r.varint()?)
++        } else {
++            None
++        };
++        let start = r.position();
++        let kind = flags & 3;
++        if kind == 3 {
++            return Err(refuse("node kind 3"));
++        }
++        if kind >= 1 {
++            r.string(32767)?;
++        }
++        let mut neoforge = false;
++        if kind == 2 {
++            let raw = r.varint()?;
++            if NEOFORGE_TYPES.contains(&raw) {
++                neoforge = true;
++                if raw == NEOFORGE_ENUM {
++                    r.string(32767)?;
++                }
++            } else {
++                let pinned = {
++                    let _up = remap::renumbering(ids, Way::Up);
++                    remap::command_argument_type(raw)
++                };
++                if pinned < 0 {
++                    return Err(refuse(&format!("unknown argument type {raw}")));
++                }
++                ArgumentProperties::read(&mut r, pinned)?;
++            }
++            if flags & 16 != 0 {
++                r.string(32767)?;
++            }
++        }
++        nodes.push(RawNode {
++            flags,
++            children,
++            redirect,
++            tail: r.since(start),
++            neoforge,
++        });
++    }
++    let root = r.varint()?;
++    if r.remaining() != 0 {
++        return Err(refuse("trailing bytes"));
++    }
++    if !nodes.iter().any(|node| node.neoforge) {
++        return Ok(None);
++    }
++    let index = |i: i32| {
++        usize::try_from(i)
++            .ok()
++            .filter(|&i| i < nodes.len())
++            .ok_or_else(|| refuse("index outside the tree"))
++    };
++    let root = index(root)?;
++    if nodes[root].neoforge {
++        return Err(refuse("the root is a NeoForge argument"));
++    }
++    let mut kept = vec![false; nodes.len()];
++    kept[root] = true;
++    let mut stack = vec![root];
++    while let Some(i) = stack.pop() {
++        for &child in &nodes[i].children {
++            let child = index(child)?;
++            if !nodes[child].neoforge && !kept[child] {
++                kept[child] = true;
++                stack.push(child);
++            }
++        }
++        if let Some(target) = nodes[i].redirect {
++            let target = index(target)?;
++            if nodes[target].neoforge {
++                return Err(refuse("a kept redirect targets a NeoForge argument"));
++            }
++            if !kept[target] {
++                kept[target] = true;
++                stack.push(target);
++            }
++        }
++    }
++    let mut renumbered = vec![-1i32; nodes.len()];
++    let mut next = 0i32;
++    for (i, keep) in kept.iter().enumerate() {
++        if *keep {
++            renumbered[i] = next;
++            next += 1;
++        }
++    }
++    let mut w = Writer::new();
++    w.varint(next);
++    for (i, node) in nodes.iter().enumerate() {
++        if !kept[i] {
++            continue;
++        }
++        // Every child of a kept node was checked in range above.
++        let children: Vec<i32> = node
++            .children
++            .iter()
++            .map(|&child| renumbered[child as usize])
++            .filter(|&child| child >= 0)
++            .collect();
++        w.u8(node.flags);
++        w.varint(children.len() as i32);
++        children.iter().for_each(|&child| w.varint(child));
++        if let Some(target) = node.redirect {
++            w.varint(renumbered[target as usize]);
++        }
++        w.bytes(node.tail);
++    }
++    w.varint(renumbered[root]);
++    Ok(Some(w.data))
++}
++
++#[cfg(test)]
++mod neoforge_command_tree_tests {
++    use super::super::Session;
++    use super::*;
++    use crate::{
++        State,
++        adapter::ServerVersion,
++        ids::play::clientbound::COMMANDS,
++        packets::play::{ARGUMENT_TYPES, Commands},
++    };
++    use std::sync::atomic::Ordering;
++
++    /// Raw 1.21.1 ids used below (vanilla's order up to 53).
++    const BOOL: i32 = 0;
++    const INTEGER: i32 = 3;
++    const STRING: i32 = 5;
++    const MODID: i32 = 57;
++    const ENUM: i32 = 56;
++    const TEST_ARGUMENT: i32 = 54;
++    const TEST_CLASS: i32 = 55;
++
++    enum Kind<'a> {
++        Root,
++        Literal(&'a str),
++        /// Name, raw parser id, raw property bytes.
++        Argument(&'a str, i32, Vec<u8>),
++    }
++
++    fn node(w: &mut Writer, kind: Kind, executable: bool, children: &[i32], redirect: Option<i32>) {
++        let mut flags = match kind {
++            Kind::Root => 0,
++            Kind::Literal(_) => 1,
++            Kind::Argument(..) => 2,
++        };
++        if executable {
++            flags |= 4;
++        }
++        if redirect.is_some() {
++            flags |= 8;
++        }
++        w.u8(flags);
++        w.varint(children.len() as i32);
++        children.iter().for_each(|&c| w.varint(c));
++        if let Some(r) = redirect {
++            w.varint(r);
++        }
++        match kind {
++            Kind::Root => {}
++            Kind::Literal(name) => w.string(name),
++            Kind::Argument(name, id, props) => {
++                w.string(name);
++                w.varint(id);
++                w.bytes(&props);
++            }
++        }
++    }
++
++    fn string_property(s: &str) -> Vec<u8> {
++        let mut w = Writer::new();
++        w.string(s);
++        w.data
++    }
++
++    /// A stock-shaped 1.21.1 tree: `/execute run …` (redirect to the root),
++    /// `/list`, `/give <targets:string> <count:integer>` and NeoForge's
++    /// `/config showfile <mod:modid> <type:enum>` with an executable leaf.
++    fn stock_tree() -> Vec<u8> {
++        let mut w = Writer::new();
++        w.varint(11);
++        node(&mut w, Kind::Root, false, &[1, 3, 4, 7], None); // 0
++        node(&mut w, Kind::Literal("execute"), false, &[2], None); // 1
++        node(&mut w, Kind::Literal("run"), false, &[], Some(0)); // 2
++        node(&mut w, Kind::Literal("list"), true, &[], None); // 3
++        node(&mut w, Kind::Literal("give"), false, &[5], None); // 4
++        node(&mut w, Kind::Argument("targets", STRING, vec![0]), false, &[6], None); // 5
++        node(&mut w, Kind::Argument("count", INTEGER, vec![1, 0, 0, 0, 1]), true, &[], None); // 6
++        node(&mut w, Kind::Literal("config"), false, &[8], None); // 7
++        node(&mut w, Kind::Literal("showfile"), false, &[9], None); // 8
++        node(&mut w, Kind::Argument("mod", MODID, vec![]), false, &[10], None); // 9
++        let enum_class = string_property("net.neoforged.fml.config.ModConfig$Type");
++        node(&mut w, Kind::Argument("type", ENUM, enum_class), true, &[], None); // 10
++        w.varint(0);
++        w.data
++    }
++
++    fn ids() -> &'static Ids {
++        ServerVersion::V1_21_1.ids().unwrap()
++    }
++
++    fn names(tree: &Commands, i: i32) -> Vec<String> {
++        tree.nodes[i as usize]
++            .children
++            .iter()
++            .map(|&c| tree.nodes[c as usize].name.clone())
++            .collect()
++    }
++
++    fn child(tree: &Commands, i: i32, name: &str) -> i32 {
++        *tree.nodes[i as usize]
++            .children
++            .iter()
++            .find(|&&c| tree.nodes[c as usize].name == name)
++            .unwrap()
++    }
++
++    /// The explicit profile's session in play, as after `order_configuration`.
++    fn ordered_play_session() -> Session {
++        let session = Session::new(ServerVersion::V1_21_1);
++        session.ordered_configuration.store(true, Ordering::Release);
++        session.set_reading(State::Play);
++        session.set_writing(State::Play);
++        session
++    }
++
++    #[test]
++    fn prune_drops_only_neoforge_arguments_and_keeps_vanilla_redirects() {
++        let pruned = prune(ids(), &stock_tree()).unwrap().unwrap();
++        // The pruned bytes are still a 1.21.1 tree: no NeoForge ids remain.
++        assert_eq!(prune(ids(), &pruned).unwrap(), None);
++        let tree = {
++            let _up = remap::renumbering(ids(), Way::Up);
++            crate::packets::play::Clientbound::decode(COMMANDS, &pruned).unwrap()
++        };
++        let crate::packets::play::Clientbound::Commands(tree) = tree else {
++            panic!("expected commands");
++        };
++        assert_eq!(tree.nodes.len(), 9);
++        assert_eq!(names(&tree, tree.root), ["execute", "list", "give", "config"]);
++        let execute = child(&tree, tree.root, "execute");
++        let run = child(&tree, execute, "run");
++        assert_eq!(tree.nodes[run as usize].redirect, Some(tree.root));
++        let list = child(&tree, tree.root, "list");
++        assert!(tree.nodes[list as usize].executable);
++        let give = child(&tree, tree.root, "give");
++        let targets = child(&tree, give, "targets");
++        let count = child(&tree, targets, "count");
++        let (id, props) = tree.nodes[count as usize].parser.clone().unwrap();
++        assert_eq!(ARGUMENT_TYPES[id as usize], "brigadier:integer");
++        assert_eq!(props, [1, 0, 0, 0, 1]);
++        let config = child(&tree, tree.root, "config");
++        let showfile = child(&tree, config, "showfile");
++        // As CommandTreeCleaner leaves it: the literal stays, its NeoForge argument goes.
++        assert!(names(&tree, showfile).is_empty());
++        for n in &tree.nodes {
++            if let Some((id, _)) = &n.parser {
++                assert!(usize::try_from(*id).is_ok_and(|i| i < ARGUMENT_TYPES.len()));
++            }
++        }
++    }
++
++    #[test]
++    fn vanilla_tree_is_left_byte_identical() {
++        let mut w = Writer::new();
++        w.varint(4);
++        node(&mut w, Kind::Root, false, &[1, 3], None);
++        node(&mut w, Kind::Literal("execute"), false, &[2], None);
++        node(&mut w, Kind::Literal("run"), false, &[], Some(0));
++        node(&mut w, Kind::Argument("flag", BOOL, vec![]), true, &[], None);
++        w.varint(0);
++        assert_eq!(prune(ids(), &w.data).unwrap(), None);
++        let session = ordered_play_session();
++        let before = translate_alone(&w.data);
++        assert_eq!(session.clientbound(COMMANDS_767, w.data.clone()).unwrap(), before);
++    }
++
++    /// 1.21.1 numbers the commands packet 17 (0x11).
++    const COMMANDS_767: i32 = 0x11;
++
++    fn translate_alone(payload: &[u8]) -> Option<(i32, Vec<u8>)> {
++        let plain = Session::new(ServerVersion::V1_21_1);
++        plain.set_reading(State::Play);
++        plain.set_writing(State::Play);
++        plain.clientbound(COMMANDS_767, payload.to_vec()).unwrap()
++    }
++
++    #[test]
++    fn explicit_profile_session_delivers_a_decodable_pinned_tree() {
++        let session = ordered_play_session();
++        let (id, body) = session.clientbound(COMMANDS_767, stock_tree()).unwrap().unwrap();
++        assert_eq!(id, COMMANDS);
++        let crate::packets::play::Clientbound::Commands(tree) =
++            crate::packets::play::Clientbound::decode(id, &body).unwrap()
++        else {
++            panic!("expected commands");
++        };
++        assert_eq!(names(&tree, tree.root), ["execute", "list", "give", "config"]);
++    }
++
++    #[test]
++    fn without_the_explicit_profile_the_route_is_unchanged() {
++        // The ordinary session still cannot translate it and passes it on as
++        // sent, exactly as before this change (the live run's DecodeError).
++        let (id, body) = translate_alone(&stock_tree()).unwrap();
++        assert_eq!(id, COMMANDS);
++        assert_eq!(body, stock_tree());
++    }
++
++    #[test]
++    fn every_neoforge_type_is_dropped_with_its_subtree() {
++        for (raw, props) in [
++            (TEST_ARGUMENT, vec![]),
++            (TEST_CLASS, vec![]),
++            (MODID, vec![]),
++            (ENUM, string_property("a.B")),
++        ] {
++            let mut w = Writer::new();
++            w.varint(4);
++            node(&mut w, Kind::Root, false, &[1], None);
++            node(&mut w, Kind::Literal("cmd"), true, &[2], None);
++            node(&mut w, Kind::Argument("x", raw, props), false, &[3], None);
++            node(&mut w, Kind::Argument("tail", STRING, vec![2]), true, &[], None);
++            w.varint(0);
++            let pruned = prune(ids(), &w.data).unwrap().unwrap();
++            let mut expected = Writer::new();
++            expected.varint(2);
++            node(&mut expected, Kind::Root, false, &[1], None);
++            node(&mut expected, Kind::Literal("cmd"), true, &[], None);
++            expected.varint(0);
++            assert_eq!(pruned, expected.data, "raw type {raw}");
++        }
++    }
++
++    #[test]
++    fn a_vanilla_node_also_reached_another_way_is_kept() {
++        let mut w = Writer::new();
++        w.varint(4);
++        node(&mut w, Kind::Root, false, &[1, 3], None);
++        node(&mut w, Kind::Argument("mod", MODID, vec![]), false, &[2], None);
++        node(&mut w, Kind::Literal("shared"), true, &[], None);
++        node(&mut w, Kind::Literal("other"), false, &[2], None);
++        w.varint(0);
++        let pruned = prune(ids(), &w.data).unwrap().unwrap();
++        let mut expected = Writer::new();
++        expected.varint(3);
++        node(&mut expected, Kind::Root, false, &[2], None);
++        node(&mut expected, Kind::Literal("shared"), true, &[], None);
++        node(&mut expected, Kind::Literal("other"), false, &[1], None);
++        expected.varint(0);
++        assert_eq!(pruned, expected.data);
++    }
++
++    #[test]
++    fn unsafe_trees_are_refused_and_left_as_sent() {
++        let refuse = |nodes: &dyn Fn(&mut Writer), root: i32| {
++            let mut w = Writer::new();
++            nodes(&mut w);
++            w.varint(root);
++            assert!(prune(ids(), &w.data).is_err());
++            // The explicit session keeps the existing behaviour for it.
++            let session = ordered_play_session();
++            assert_eq!(
++                session.clientbound(COMMANDS_767, w.data.clone()).unwrap(),
++                translate_alone(&w.data)
++            );
++        };
++        // A kept redirect into a NeoForge argument.
++        refuse(
++            &|w| {
++                w.varint(3);
++                node(w, Kind::Root, false, &[1], None);
++                node(w, Kind::Literal("go"), false, &[], Some(2));
++                node(w, Kind::Argument("mod", MODID, vec![]), true, &[], None);
++            },
++            0,
++        );
++        // An argument type neither vanilla 1.21.1 nor NeoForge 21.1.248 has.
++        refuse(
++            &|w| {
++                w.varint(3);
++                node(w, Kind::Root, false, &[1, 2], None);
++                node(w, Kind::Argument("mod", MODID, vec![]), true, &[], None);
++                node(w, Kind::Argument("x", 58, vec![]), true, &[], None);
++            },
++            0,
++        );
++        // A child index outside the tree.
++        refuse(
++            &|w| {
++                w.varint(2);
++                node(w, Kind::Root, false, &[1, 9], None);
++                node(w, Kind::Argument("mod", MODID, vec![]), true, &[], None);
++            },
++            0,
++        );
++        // The root index outside the tree.
++        refuse(
++            &|w| {
++                w.varint(2);
++                node(w, Kind::Root, false, &[1], None);
++                node(w, Kind::Argument("mod", MODID, vec![]), true, &[], None);
++            },
++            5,
++        );
++        // neoforge:enum without its class-name property (truncated).
++        refuse(
++            &|w| {
++                w.varint(2);
++                node(w, Kind::Root, false, &[1], None);
++                node(w, Kind::Argument("type", ENUM, vec![]), true, &[], None);
++            },
++            0,
++        );
++    }
++
++    #[test]
++    fn trailing_bytes_are_refused() {
++        let mut payload = stock_tree();
++        payload.push(0);
++        assert!(prune(ids(), &payload).is_err());
 +    }
 +}
 diff --git a/crates/horizon-protocol/src/connection.rs b/crates/horizon-protocol/src/connection.rs

@@ -262,10 +262,33 @@ def main():
                 for needle in ['#[cfg(test)]\n    test_play: bool,',
                                '#[cfg(test)]\n            test_play: false,',
                                '#[cfg(test)]\n    pub(crate) fn with_test_only_play(mut self) -> Self {',
-                               '#[cfg(test)]\n        if self.profile.test_play {\n            return Ok(());\n        }']:
+                               '#[cfg(test)]\n        if self.profile.test_play {\n            self.bridge.play_committed();\n            return Ok(());\n        }']:
                     self.assertIn(needle, early)
                 self.assertEqual(early.count('test_play'), 4)
                 self.assertIn('self.bridge.reset()', early)
+            def test_plug_route_is_test_only_and_precedes_generic_play_routing(self):
+                # GOAL.md steps 4-5: the plug's play route exists only in unit-test
+                # builds, is consulted before Horizon's generic application routing
+                # and passthrough event, and is committed only by the test-play
+                # branch after the bridge's own finish succeeded.
+                play = net[net.index('fn receive_play_with_profile('):net.index('/// Hands the game an event it must not lose')]
+                arm = '#[cfg(test)]\n            play::Clientbound::CustomPayload(p)\n                if explicit\n                    .and_then(|e| e.profile.plug_route())'
+                self.assertEqual(net.count(arm), 1)
+                self.assertLess(play.index(arm), play.index('play::Clientbound::CustomPayload(payload) => {'))
+                self.assertLess(play.index('p.channel == crate::lod_net::CHANNEL'), play.index(arm))
+                self.assertEqual(net.count('plug_route()'), 2)
+                for needle in ['#[cfg(test)]\npub trait PlugRoute: Send + Sync {',
+                               '#[cfg(test)]\n    plug_route: Option<Arc<dyn PlugRoute>>,',
+                               '#[cfg(test)]\n            plug_route: None,',
+                               '#[cfg(test)]\n    pub(crate) fn with_plug_route(',
+                               '#[cfg(test)]\n    pub(crate) fn plug_route(&self)',
+                               '#[cfg(test)]\n    fn play_committed(&mut self) {}']:
+                    self.assertIn(needle, early)
+                self.assertEqual(early.count('plug_route'), 6)
+                self.assertEqual(early.count('play_committed'), 2)
+                finish = early[early.index('pub(crate) fn finish(&mut self) -> Result<()> {'):]
+                self.assertLess(finish.index('self.bridge.finish()?;'), finish.index('self.bridge.play_committed();'))
+                self.assertLess(finish.index('self.bridge.play_committed();'), finish.index('Err(Failure("modded_play_boundary_not_implemented"))'))
             def test_default_reconfiguration_still_uses_original_path(self):
                 # Reconfiguration passes the connection's own profile: None for every
                 # default connection, so it is the same profile-less configure path.

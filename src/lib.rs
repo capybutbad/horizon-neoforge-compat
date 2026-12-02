@@ -9,6 +9,7 @@ pub mod feature_flags;
 pub mod loader;
 pub mod modded;
 pub mod negotiation;
+pub mod plug;
 pub mod registry;
 pub mod registry_sync;
 pub mod session;
