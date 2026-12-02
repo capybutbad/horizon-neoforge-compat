@@ -345,3 +345,84 @@ fn valid_segment(segment: &str) -> bool {
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
 }
+
+/// Test profile ONLY: the networked extensible-enum inventory of a stock
+/// NeoForge 21.1.248 client (minecraft + neoforge mod files, nothing extended).
+///
+/// Derived from the pinned public artifacts by
+/// `provenance/derive_enum_inventory.py`; the record, artifact and patch hashes
+/// and the exact wire body are in
+/// `provenance/extensible-enum-inventory-21.1.248.json`. It is compiled only
+/// with the off-by-default `test-profile` Cargo feature, so a production build
+/// cannot select it. It is not a scan of a Horizon host, and it does not load,
+/// extend or give meaning to any enum.
+#[cfg(feature = "test-profile")]
+pub mod test_profile {
+    use super::{EnumEntry, NetworkCheck};
+    use std::collections::BTreeMap;
+
+    /// SHA-256 of `neoforge-21.1.248-userdev.jar` (matches the publisher's `.sha256`).
+    pub const USERDEV_SHA256: &str =
+        "9278d08154a82927391ed5257481f56d6d0fcb147822c6a79ec9b5129799e79a";
+    /// SHA-256 of the encoded `ExtensibleEnumDataPayload` body of this inventory.
+    pub const WIRE_BODY_SHA256: &str =
+        "cdc55759ccf8c6a76b3d53e386d522a1ce60192245e8f47cc98f6b7405507515";
+
+    /// `Class.getName()` and `@NetworkedEnum` check of every `IExtensibleEnum`
+    /// the userdev patches annotate, sorted by class name. NeoForge's own
+    /// sources annotate none; nothing here comes from the peer.
+    pub const STOCK_NETWORKED_ENUMS: &[(&str, NetworkCheck)] = &[
+        (
+            "net.minecraft.world.damagesource.DamageEffects",
+            NetworkCheck::Clientbound,
+        ),
+        (
+            "net.minecraft.world.damagesource.DamageScaling",
+            NetworkCheck::Clientbound,
+        ),
+        (
+            "net.minecraft.world.damagesource.DeathMessageType",
+            NetworkCheck::Clientbound,
+        ),
+        (
+            "net.minecraft.world.entity.vehicle.Boat$Type",
+            NetworkCheck::Clientbound,
+        ),
+        (
+            "net.minecraft.world.inventory.RecipeBookType",
+            NetworkCheck::Clientbound,
+        ),
+        (
+            "net.minecraft.world.item.ItemDisplayContext",
+            NetworkCheck::Clientbound,
+        ),
+        (
+            "net.minecraft.world.item.Rarity",
+            NetworkCheck::Bidirectional,
+        ),
+        (
+            "net.minecraft.world.item.component.FireworkExplosion$Shape",
+            NetworkCheck::Bidirectional,
+        ),
+        (
+            "net.minecraft.world.level.biome.BiomeSpecialEffects$GrassColorModifier",
+            NetworkCheck::Clientbound,
+        ),
+    ];
+
+    /// The stock inventory as the task's local map: every class unextended.
+    pub fn stock_inventory() -> BTreeMap<String, EnumEntry> {
+        STOCK_NETWORKED_ENUMS
+            .iter()
+            .map(|(class_name, network_check)| {
+                (
+                    (*class_name).to_owned(),
+                    EnumEntry {
+                        network_check: *network_check,
+                        data: None,
+                    },
+                )
+            })
+            .collect()
+    }
+}
