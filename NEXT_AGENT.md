@@ -1,3 +1,33 @@
+# Stock configuration on the test profile — GOAL.md step 2 (local checks; no points)
+
+Continues f0762ee (step 1, PR #5, unmerged when this was written). Implements
+GOAL.md step 2 on the test profile without touching production behaviour.
+
+- `provenance/derive_stock_configuration.py` (+ `--check`) derives the stock
+  21.1.248 server task order, gates, channel table, modded feature flags (none),
+  data maps (none mandatory) and server-config presence from four
+  checksum-verified artifacts (sources, userdev, universal, FML loader 4.0.43).
+  Record: `provenance/stock-configuration-21.1.248.json`.
+- The userdev `ServerConfigurationPacketListenerImpl` patch resolves the
+  audit's open ordering question. `checkPacket` is the gate that stops a
+  client without the enum channel. Upstream, the common `c:` tasks depend on
+  whether the client's `minecraft:register` arrives before pong(0).
+- `feature_flags::test_profile::stock_modded_flags()` (sourced empty set) and
+  `Loader::new_test_profile_stock_configuration` (enums + flags; config, frozen
+  registries and data maps deliberately not offered). Both are behind the
+  `test-profile` feature.
+- `tests/stock_configuration.rs` (8 tests): a scripted stock server, checked
+  against the provenance JSON. For both pong orders, the test profile completes
+  every queued stock task in recorded order up to `JoinWorldTask`, where finish
+  is still refused. Production stops at the enum `checkPacket`. Non-stock
+  servers fail closed at the right task.
+
+See docs/STOCK_CONFIGURATION.md for limits. Next: GOAL.md step 3, a
+test-only finish against a scripted peer, still with production refusals in
+place. **32/100; CANNOT JOIN.** Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Enum inventory for the test profile — GOAL.md step 1 (local checks; no points)
 
 Continues 7a13417 (PR #4 merge). Implements GOAL.md step 1 without touching

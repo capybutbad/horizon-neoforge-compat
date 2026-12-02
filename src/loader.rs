@@ -108,6 +108,32 @@ impl Loader {
             extensible_enums::test_profile::stock_inventory(),
         )
     }
+    /// Test profile ONLY (`test-profile` Cargo feature, off by default): the
+    /// stock NeoForge 21.1.248 configuration answers this crate can honestly
+    /// give (GOAL.md step 2). Offers exactly the two inventory-backed tasks a
+    /// stock server can send: the extensible-enum check (step 1 inventory) and
+    /// the feature-flag check (stock modded set, sourced as empty). It does
+    /// NOT offer `config_file`, the frozen-registry trio or the data-map pair,
+    /// because no host here applies them; a stock server then skips SyncConfig
+    /// and SyncRegistries and finishes RegistryDataMapNegotiation itself (no
+    /// stock data map is mandatory). See docs/STOCK_CONFIGURATION.md. Finish
+    /// stays refused; production `new` is unchanged.
+    #[cfg(feature = "test-profile")]
+    pub fn new_test_profile_stock_configuration(
+        minecraft: &str,
+        protocol: i32,
+        loader: &str,
+        mut registrations: Vec<Registration>,
+    ) -> Result<Self> {
+        let flags = FeatureFlagTask::new(feature_flags::test_profile::stock_modded_flags())?;
+        let enums = ExtensibleEnumTask::new(extensible_enums::test_profile::stock_inventory())?;
+        registrations.extend(feature_flags::registrations()?);
+        registrations.extend(extensible_enums::registrations()?);
+        let mut endpoint = Self::new(minecraft, protocol, loader, registrations)?;
+        endpoint.feature_flags = Some(flags);
+        endpoint.extensible_enums = Some(enums);
+        Ok(endpoint)
+    }
     /// Task-local evidence only, never permission to enter play. Terminal
     /// errors/disconnects revoke this observation along with channel grants.
     pub fn feature_flags_checked(&self) -> bool {
