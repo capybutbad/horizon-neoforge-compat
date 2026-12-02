@@ -247,8 +247,24 @@ def main():
                 body = net.split('cfg::Clientbound::FinishConfiguration(_) => {', 1)[1]
                 self.assertLess(body.index('owner.finish()'), body.index('negotiation.finish_allowing_silent_peer()'))
                 self.assertLess(body.index('owner.finish()'), body.index('w.transition_protocol('))
-                self.assertIn('return match owner.finish()', body)
+                # The owner's refusal returns before any vanilla finish. Past it,
+                # every non-test build hits the latch; only a unit-test build with
+                # a test-only-play profile (GOAL.md step 3) continues to play.
+                self.assertIn('if let Err(error) = owner.finish() {\n'
+                              '                        return Err(Reason::plain(format!("configuration/finish: {error}")));\n'
+                              '                    }', body)
+                self.assertIn('#[cfg(not(test))]\n'
+                              '                    unreachable!("owner retains the modded-play safety latch");', body)
+                self.assertIn('#[cfg(test)]\n                if early_transport.enabled {', body)
+                self.assertEqual(net.count('early_transport.enabled = false'), 1)
                 self.assertIn('modded_play_boundary_not_implemented', early)
+                self.assertEqual(early.count('Err(Failure("modded_play_boundary_not_implemented"))'), 1)
+                for needle in ['#[cfg(test)]\n    test_play: bool,',
+                               '#[cfg(test)]\n            test_play: false,',
+                               '#[cfg(test)]\n    pub(crate) fn with_test_only_play(mut self) -> Self {',
+                               '#[cfg(test)]\n        if self.profile.test_play {\n            return Ok(());\n        }']:
+                    self.assertIn(needle, early)
+                self.assertEqual(early.count('test_play'), 4)
                 self.assertIn('self.bridge.reset()', early)
             def test_default_reconfiguration_still_uses_original_path(self):
                 # Reconfiguration passes the connection's own profile: None for every

@@ -28,7 +28,9 @@ def main():
         env = os.environ.copy()
         env.update(CARGO_TARGET_DIR=str(target), CARGO_INCREMENTAL='0',
                    CARGO_PROFILE_DEV_DEBUG='0')
-        subprocess.run(['cargo', 'build', '--offline', '--locked', '--lib',
+        # The companion's cfg(test) test-play factory needs the core's test-only
+        # stock profile (GOAL.md step 3); this rlib only links the test binary.
+        subprocess.run(['cargo', 'build', '--offline', '--locked', '--lib', '--features', 'test-profile',
                         '--target', args.target, '-j1'], cwd=REPO, check=True, env=env)
         patch = (HERE / 'horizon-early-configuration.patch').read_text()
         name = 'crates/horizon-client/src/net/early_configuration.rs'

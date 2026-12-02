@@ -75,11 +75,33 @@ def wire_companion(scratch):
         raise RuntimeError('unexpected pinned client manifest')
     text = text.replace('[dependencies]\n', '[dependencies]\nhorizon-neoforge-compat = { path = '
                         + json.dumps(str(COMPAT)) + ' }\n', 1)
+    # GOAL.md step 3: the core's test-only stock profile reaches the client's
+    # unit-test build ONLY through a dev-dependency (resolver 2 keeps dev
+    # features out of normal builds); check_feature_isolation verifies it.
+    if text.count('[dev-dependencies]\n') != 1:
+        raise RuntimeError('unexpected pinned client manifest (dev-dependencies)')
+    text = text.replace('[dev-dependencies]\n', '[dev-dependencies]\nhorizon-neoforge-compat = { path = '
+                        + json.dumps(str(COMPAT)) + ', features = ["test-profile"] }\n', 1)
     manifest.write_text(text)
     root = scratch / 'crates/horizon-client/src/client_lib.rs'
     with root.open('a') as out:
         out.write('\n#[path = ' + json.dumps(str(companion / 'compat_bridge.rs'))
                   + ']\npub mod neoforge_compat_bridge;\n')
+
+
+def check_feature_isolation(normal, dev):
+    """`cargo tree -i horizon-neoforge-compat -f '{p} [{f}]'` over normal edges only,
+    then normal+dev edges: the test-profile feature must be absent from every
+    normal (shipped) build and present only through the dev-dependency."""
+    def features(output):
+        lines = [line for line in output.splitlines() if line.startswith('horizon-neoforge-compat v')]
+        if len(lines) != 1:
+            raise RuntimeError('unexpected compat dependency tree: ' + output[:200])
+        return lines[0].split('[', 1)[1].rstrip(']').strip()
+    if features(normal) != '':
+        raise RuntimeError('test-profile leaked into the normal client build: ' + features(normal))
+    if features(dev) != 'test-profile' or '[dev-dependencies]' not in dev:
+        raise RuntimeError('test build lacks the test-profile dev-dependency')
 
 
 def check_lock(before, after):
@@ -205,18 +227,29 @@ def main():
     # Offline resolution prevents opportunistic updates; then audit every entry.
     execute(['check', '--offline', '-p', 'horizon-client-lib', '--no-default-features'])
     check_lock(before, tomllib.loads((scratch / 'Cargo.lock').read_text()))
+
+    def tree(edges):
+        command = cargo + ['tree'] + target + ['--offline', '--locked', '-p', 'horizon-client-lib',
+                                              '--no-default-features', '-e', edges,
+                                              '-i', 'horizon-neoforge-compat', '-f', '{p} [{f}]']
+        print('+ ' + ' '.join(command), flush=True)
+        return subprocess.run(command, cwd=scratch, env=env, check=True, text=True,
+                              stdout=subprocess.PIPE).stdout
+
+    check_feature_isolation(tree('normal'), tree('normal,dev'))
     for package, test_filter, minimum_passed in [
-        ('horizon-client-lib', 'neoforge_compat_bridge::tests::', 19),
+        ('horizon-client-lib', 'neoforge_compat_bridge::tests::', 25),
         ('horizon-client-lib', 'early_configuration', 9),
-        ('horizon-client-lib', 'ordered_owner_tests', 44),
+        ('horizon-client-lib', 'ordered_owner_tests', 47),
         ('horizon-protocol', 'neoforge_configuration_framing_tests', 22),
         ('horizon-client-lib', 'net::tests::', 81),
     ]:
         execute(['test', '--locked', '--offline', '-p', package, '--no-default-features',
                  '--lib', test_filter], minimum_passed)
     verify(source)
-    print('PASS: full patched client + actual companion typecheck, engine/TCP/vanilla-Horizon tests. '
-          'NOT a NeoForge server join or semantic content validation.')
+    print('PASS: full patched client + actual companion typecheck, engine/TCP/vanilla-Horizon tests, '
+          'test-profile isolated to the unit-test build, scripted stock peer reaches the actual play '
+          'route in the unit-test build only. NOT a NeoForge server join or semantic content validation.')
 
 
 if __name__ == '__main__':

@@ -310,6 +310,156 @@ fn companion_split_handler_round_trips_serverbound_originals() {
     assert!(splitter.encode(&[2, 0]).is_err(), "an original that fits is never split");
 }
 
+/// GOAL.md step 3: a profile on the companion's test-play factory, with or
+/// without the engine's unit-test-only play opt-in.
+fn test_play_profile(play: bool) -> Profile {
+    let profile = Profile::neoforge(
+        "1.21.1",
+        767,
+        "21.1.248",
+        [7; 32],
+        vec![],
+        Arc::new(super::TestPlayFactory {
+            pack_sha256: [7; 32],
+        }),
+    )
+    .unwrap();
+    if play {
+        profile.with_test_only_play()
+    } else {
+        profile
+    }
+}
+
+/// Drive one epoch through the stock opening, negotiation and the first
+/// `tasks` stock tasks, asserting each reply channel.
+fn stock_epoch(endpoint: &mut Endpoint<'_>, count: usize) {
+    use super::stock_script::*;
+    let mut query = None;
+    for (channel, body) in opening() {
+        let replies = endpoint.receive(channel, &body).unwrap();
+        if channel == QUERY {
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].channel, QUERY);
+            query = Some(replies[0].body.clone());
+        } else {
+            assert!(replies.is_empty(), "{channel}");
+        }
+    }
+    let (setup, listening) = setup_for(&query.unwrap()).unwrap();
+    let replies = endpoint.receive(SETUP, &setup).unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].channel, "minecraft:register");
+    assert!(
+        endpoint
+            .receive("minecraft:register", &listening)
+            .unwrap()
+            .is_empty()
+    );
+    for (channel, body, reply) in tasks_list().into_iter().take(count) {
+        let replies = endpoint.receive(channel, &body).unwrap();
+        assert_eq!(replies.len(), 1, "{channel}");
+        assert_eq!(replies[0].channel, reply, "{channel}");
+    }
+}
+fn tasks_list() -> Vec<(&'static str, Vec<u8>, &'static str)> {
+    super::stock_script::tasks()
+}
+
+#[test]
+fn test_play_endpoint_finishes_after_every_stock_task() {
+    let profile = test_play_profile(true);
+    let mut endpoint = profile.begin().unwrap();
+    stock_epoch(&mut endpoint, 4);
+    assert_eq!(endpoint.finish(), Ok(()));
+    // The finished epoch is spent: nothing more is received or finished on it.
+    assert_eq!(endpoint.finish(), Err(Failure("failed_epoch")));
+    assert!(endpoint.receive("c:version", &[1, 1]).is_err());
+}
+
+#[test]
+fn test_play_bridge_without_the_engine_opt_in_keeps_the_latch() {
+    let profile = test_play_profile(false);
+    let mut endpoint = profile.begin().unwrap();
+    stock_epoch(&mut endpoint, 4);
+    assert_eq!(
+        endpoint.finish(),
+        Err(Failure("modded_play_boundary_not_implemented"))
+    );
+}
+
+#[test]
+fn test_play_refuses_until_every_stock_task_completed() {
+    for done in 0..4 {
+        let profile = test_play_profile(true);
+        let mut endpoint = profile.begin().unwrap();
+        stock_epoch(&mut endpoint, done);
+        assert_eq!(
+            endpoint.finish(),
+            Err(Failure("compatibility_tasks_or_content_incomplete")),
+            "after {done} tasks"
+        );
+    }
+    // Before any negotiation, too.
+    let profile = test_play_profile(true);
+    let mut endpoint = profile.begin().unwrap();
+    assert!(endpoint.finish().is_err());
+}
+
+#[test]
+fn production_factory_never_finishes_even_with_the_engine_opt_in() {
+    let profile = Profile::neoforge(
+        "1.21.1",
+        767,
+        "21.1.248",
+        [7; 32],
+        vec![],
+        Arc::new(CompatFactory {
+            pack_sha256: [7; 32],
+            registrations: Vec::new,
+        }),
+    )
+    .unwrap()
+    .with_test_only_play();
+    let mut endpoint = profile.begin().unwrap();
+    endpoint.receive("neoforge:register", &[0]).unwrap();
+    endpoint.receive("neoforge:network", &[0]).unwrap();
+    endpoint.receive("c:version", &[1, 1]).unwrap();
+    assert_eq!(
+        endpoint.finish(),
+        Err(Failure("compatibility_tasks_or_content_incomplete"))
+    );
+    let bridge = CompatFactory {
+        pack_sha256: [7; 32],
+        registrations: Vec::new,
+    }
+    .create([7; 32]);
+    assert!(bridge.unwrap().finish().is_err());
+}
+
+#[test]
+fn test_play_factory_checks_inventory_and_starts_fresh_epochs() {
+    let factory = super::TestPlayFactory {
+        pack_sha256: [7; 32],
+    };
+    assert_eq!(
+        factory.create([8; 32]).err(),
+        Some(Failure("inventory_mismatch"))
+    );
+    let zero = super::TestPlayFactory {
+        pack_sha256: [0; 32],
+    };
+    assert_eq!(
+        zero.create([0; 32]).err(),
+        Some(Failure("inventory_mismatch"))
+    );
+    let mut first = factory.create([7; 32]).unwrap();
+    first.receive("neoforge:register", &[0]).unwrap();
+    first.reset();
+    assert!(first.finish().is_err());
+    assert!(first.receive("neoforge:network", &[0]).is_err());
+}
+
 // Full-engine-only tests use actual Horizon dependencies. The standalone checker
 // sets compat_isolated; no fake Horizon API is supplied in that test mode.
 #[allow(unexpected_cfgs)]
