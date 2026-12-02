@@ -1,3 +1,35 @@
+# Enum inventory for the test profile — GOAL.md step 1 (local checks; no points)
+
+Continues 7a13417 (PR #4 merge). Implements GOAL.md step 1 without touching
+production behaviour.
+
+- `provenance/derive_enum_inventory.py` derives the stock 21.1.248 networked
+  extensible-enum inventory from the pinned userdev jar's Minecraft patches
+  (publisher-verified SHA-256 9278d081…e79a) and proves the NeoForge sources
+  add none. Nine classes, all unextended; record, per-patch hashes and wire
+  body hash in `provenance/extensible-enum-inventory-21.1.248.json`.
+- `extensible_enums::test_profile::stock_inventory()` and
+  `Loader::new_test_profile_stock_enums` answer `neoforge:extensible_enum_data`
+  from that inventory only, behind the off-by-default `test-profile` feature
+  (enabled for this crate's tests via a self dev-dependency). Production
+  `Loader::new` still refuses the channel. Both finish refusals stay.
+- New `tests/extensible_enums_inventory.rs` (6 tests): exact set and checks,
+  provenance bytes/hashes, stock payload acked with empty body and finish still
+  refused, server-extended Rarity refused without ack, server-only enum rule,
+  baseline pinning and production refusal. Mutating one entry fails 2 tests.
+- Local run on Rust 1.97.0 (the hosted toolchain): fmt, 214 tests debug and
+  release (208 before), strict Clippy (with and without the feature), docs.
+  Evidence: docs/validation-enum-inventory-local.txt. No hosted run of this
+  source yet; the Horizon companion is unchanged and does not use the profile.
+
+Next: GOAL.md step 2, the rest of stock configuration in the server order of
+docs/configuration-task-audit.md on this test profile (feature flags need a
+real inventory the same way), then wire the test profile into the companion
+test harness. See docs/EXTENSIBLE_ENUMS.md for limits. **32/100; CANNOT JOIN.**
+Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Product goal — Horizon client connection and mod plug (documentation only; no points)
 
 Read GOAL.md before this file. It replaces the standing order to keep doing

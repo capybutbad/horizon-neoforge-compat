@@ -88,6 +88,26 @@ impl Loader {
         endpoint.extensible_enums = Some(task);
         Ok(endpoint)
     }
+    /// Test profile ONLY (`test-profile` Cargo feature, off by default).
+    /// Installs the stock NeoForge 21.1.248 networked-enum inventory derived
+    /// from the pinned sources and answers `neoforge:extensible_enum_data`
+    /// from it alone. Production `new` keeps refusing that channel, and
+    /// configuration finish stays refused here too.
+    #[cfg(feature = "test-profile")]
+    pub fn new_test_profile_stock_enums(
+        minecraft: &str,
+        protocol: i32,
+        loader: &str,
+        registrations: Vec<Registration>,
+    ) -> Result<Self> {
+        Self::new_with_extensible_enums(
+            minecraft,
+            protocol,
+            loader,
+            registrations,
+            extensible_enums::test_profile::stock_inventory(),
+        )
+    }
     /// Task-local evidence only, never permission to enter play. Terminal
     /// errors/disconnects revoke this observation along with channel grants.
     pub fn feature_flags_checked(&self) -> bool {
