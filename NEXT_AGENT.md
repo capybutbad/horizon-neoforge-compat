@@ -1,3 +1,67 @@
+# Test-only play — GOAL.md step 3 (local checks; no points)
+
+Continues aea7f91 (step 2, on top of PR #5 f0762ee, both unmerged when this
+was written). Implements GOAL.md step 3 without touching production
+behaviour. See docs/TEST_ONLY_PLAY.md.
+
+- Core (e3652b5): `Loader::finish_test_profile_configuration` and
+  `State::Play` exist only with the off-by-default `test-profile` feature,
+  and only for the stock test-profile loader. Every stock task must be
+  checked first. Production `finish_configuration` still always refuses.
+- Engine patch and companion: `Profile::with_test_only_play`, the
+  continue-to-play branch, `TestPlayFactory` and `stock_script` are all
+  `cfg(test)`. The latch `modded_play_boundary_not_implemented` is
+  byte-identical, and non-test builds hit `unreachable!` past a successful
+  owner finish. `check_full.py` enables the core feature only through a
+  client dev-dependency and checks `cargo tree` normal versus dev edges.
+- A scripted stock 21.1.248 peer drives the actual `run` entry point over
+  TCP through every supported stock task and into the actual play loop:
+  `Joined`, a play keepalive answered, then the server's disconnect. Without
+  the engine opt-in, or with the production factory, the same peer is
+  refused before any acknowledgement.
+- Local evidence: docs/validation-test-only-play-local.txt.
+  - Rust 1.97.0 on a 4-CPU/8 GB worker.
+  - A fresh full `check_full.py` run of the exact pin, plus check.py,
+    check_bridge.py, Python unittests and the core suite.
+  - Three mutations, each failing the new tests.
+  - No hosted run of this source yet.
+
+Next: GOAL.md step 4, the plug. **32/100; CANNOT JOIN.** Commit footer:
+`AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
+
+# Stock configuration on the test profile — GOAL.md step 2 (local checks; no points)
+
+Continues f0762ee (step 1, PR #5, unmerged when this was written). Implements
+GOAL.md step 2 on the test profile without touching production behaviour.
+
+- `provenance/derive_stock_configuration.py` (+ `--check`) derives the stock
+  21.1.248 server task order, gates, channel table, modded feature flags (none),
+  data maps (none mandatory) and server-config presence from four
+  checksum-verified artifacts (sources, userdev, universal, FML loader 4.0.43).
+  Record: `provenance/stock-configuration-21.1.248.json`.
+- The userdev `ServerConfigurationPacketListenerImpl` patch resolves the
+  audit's open ordering question. `checkPacket` is the gate that stops a
+  client without the enum channel. Upstream, the common `c:` tasks depend on
+  whether the client's `minecraft:register` arrives before pong(0).
+- `feature_flags::test_profile::stock_modded_flags()` (sourced empty set) and
+  `Loader::new_test_profile_stock_configuration` (enums + flags; config, frozen
+  registries and data maps deliberately not offered). Both are behind the
+  `test-profile` feature.
+- `tests/stock_configuration.rs` (8 tests): a scripted stock server, checked
+  against the provenance JSON. For both pong orders, the test profile completes
+  every queued stock task in recorded order up to `JoinWorldTask`, where finish
+  is still refused. Production stops at the enum `checkPacket`. Non-stock
+  servers fail closed at the right task.
+
+See docs/STOCK_CONFIGURATION.md for limits. Next: GOAL.md step 3, a
+test-only finish against a scripted peer, still with production refusals in
+place. **32/100; CANNOT JOIN.** Commit footer: `AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Enum inventory for the test profile — GOAL.md step 1 (local checks; no points)
 
 Continues 7a13417 (PR #4 merge). Implements GOAL.md step 1 without touching

@@ -12,6 +12,11 @@ It changes no code, finish refusal, default opt-out or tracker status. **Still
 Statements marked *unverified* need the patched Minecraft sources or an isolated
 server, neither of which was used.
 
+> GOAL.md step 2 update: the vanilla/NeoForge interleaving and the `checkPacket`
+> call site marked *unverified* below are resolved from the userdev patch and
+> NetworkRegistry in docs/STOCK_CONFIGURATION.md. JoinWorldTask placement is
+> still vanilla text not in the pinned bytes.
+
 ## Sources read
 
 The NeoForge sources artifact

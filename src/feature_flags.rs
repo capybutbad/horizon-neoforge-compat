@@ -139,3 +139,29 @@ pub(crate) fn registrations() -> Result<Vec<crate::negotiation::Registration>> {
         },
     ])
 }
+
+/// Test-profile ONLY (`test-profile` Cargo feature, off by default): the stock
+/// NeoForge 21.1.248 modded feature-flag inventory, derived by
+/// `provenance/derive_stock_configuration.py` (record in
+/// `provenance/stock-configuration-21.1.248.json`). `FeatureFlagLoader` creates
+/// modded flags only from a mod's `featureFlags` config element. The two mods
+/// of a stock server declare none: NeoForge's shipped `neoforge.mods.toml` and
+/// FML 4.0.43's in-memory `minecraft` mod config have no such key. The stock
+/// set is therefore empty because the sources say so, not as a default.
+#[cfg(feature = "test-profile")]
+pub mod test_profile {
+    use crate::codec::Id;
+    use std::collections::BTreeSet;
+
+    /// SHA-256 of `neoforge-21.1.248-universal.jar` (matches the publisher's `.sha256`).
+    pub const UNIVERSAL_SHA256: &str =
+        "90a56f70425711b4e1a4b94ff0c2904ae9f6d74ca6478b3b2152ac794a07b8e5";
+    /// SHA-256 of FML `loader-4.0.43.jar`, the build pinned by userdev's config.json.
+    pub const FML_LOADER_SHA256: &str =
+        "ba406038d0ce8242391bb23b9974648748d217b67332c0db620fcabf50edbc37";
+
+    /// Every modded flag a stock 21.1.248 server registers: none.
+    pub fn stock_modded_flags() -> BTreeSet<Id> {
+        BTreeSet::new()
+    }
+}

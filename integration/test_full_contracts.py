@@ -106,7 +106,8 @@ class WiringTests(unittest.TestCase):
             manifest.parent.mkdir(parents=True)
             root.parent.mkdir(parents=True)
             manifest.write_text('[package]\nname = "horizon-client-lib"\nversion = "0.1.0"\n'
-                                '[dependencies]\nexisting = "1"\n')
+                                '[dependencies]\nexisting = "1"\n'
+                                '[dev-dependencies]\ndev-existing = "1"\n')
             original = '// synthetic client root\npub mod net;\n'
             root.write_text(original)
             check_full.wire_companion(scratch)
@@ -114,6 +115,10 @@ class WiringTests(unittest.TestCase):
             self.assertEqual(parsed['dependencies']['existing'], '1')
             self.assertEqual(parsed['dependencies']['horizon-neoforge-compat'],
                              {'path': str(check_full.COMPAT)})
+            # GOAL.md step 3: test-profile ONLY through the dev-dependency.
+            self.assertEqual(parsed['dev-dependencies']['dev-existing'], '1')
+            self.assertEqual(parsed['dev-dependencies']['horizon-neoforge-compat'],
+                             {'path': str(check_full.COMPAT), 'features': ['test-profile']})
             for name in ['compat_bridge.rs', 'bridge_contract_tests.rs']:
                 self.assertEqual((scratch / '_neoforge_companion' / name).read_bytes(),
                                  (check_full.HERE / name).read_bytes())
@@ -131,6 +136,47 @@ class WiringTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'unexpected pinned client manifest'):
                 check_full.wire_companion(scratch)
             self.assertEqual(manifest.read_text(), original)
+
+    def test_manifest_without_one_dev_dependencies_section_refuses(self):
+        for extra in ['', '[dev-dependencies]\na = "1"\n[dev-dependencies]\nb = "1"\n']:
+            with tempfile.TemporaryDirectory() as temporary, self.subTest(extra=extra):
+                scratch = Path(temporary)
+                manifest = scratch / 'crates/horizon-client-lib/Cargo.toml'
+                manifest.parent.mkdir(parents=True)
+                original = '[package]\nname = "horizon-client-lib"\n[dependencies]\nx = "1"\n' + extra
+                manifest.write_text(original)
+                with self.assertRaisesRegex(RuntimeError, 'dev-dependencies'):
+                    check_full.wire_companion(scratch)
+                self.assertEqual(manifest.read_text(), original)
+
+
+NORMAL_TREE = ('horizon-neoforge-compat v0.1.0 (/c) []\n'
+               '└── horizon-client-lib v0.1.0 (/s/crates/horizon-client-lib) []\n')
+DEV_TREE = ('horizon-neoforge-compat v0.1.0 (/c) [test-profile]\n'
+            '└── horizon-client-lib v0.1.0 (/s/crates/horizon-client-lib) []\n'
+            '[dev-dependencies]\n'
+            '└── horizon-client-lib v0.1.0 (/s/crates/horizon-client-lib) []\n')
+
+
+class FeatureIsolationTests(unittest.TestCase):
+    """Synthetic `cargo tree` outputs; the real ones are checked by check_full.py."""
+
+    def test_isolated_trees_pass(self):
+        check_full.check_feature_isolation(NORMAL_TREE, DEV_TREE)
+
+    def test_feature_in_normal_build_refuses(self):
+        with self.assertRaisesRegex(RuntimeError, 'leaked into the normal client build'):
+            check_full.check_feature_isolation(DEV_TREE, DEV_TREE)
+
+    def test_missing_dev_feature_refuses(self):
+        with self.assertRaisesRegex(RuntimeError, 'lacks the test-profile dev-dependency'):
+            check_full.check_feature_isolation(NORMAL_TREE, NORMAL_TREE)
+
+    def test_unexpected_tree_refuses(self):
+        for output in ['', NORMAL_TREE + NORMAL_TREE]:
+            with self.subTest(output=output), \
+                    self.assertRaisesRegex(RuntimeError, 'unexpected compat dependency tree'):
+                check_full.check_feature_isolation(output, DEV_TREE)
 
 
 class TestSummaryTests(unittest.TestCase):
