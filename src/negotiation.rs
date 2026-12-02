@@ -48,6 +48,11 @@ pub enum State {
     AwaitQuery,
     AwaitSetup,
     Configuring,
+    /// Configuration finished and the connection entered play. Reachable ONLY
+    /// through the test-profile finish (`test-profile` Cargo feature, GOAL.md
+    /// step 3); production `finish_configuration` never produces it. No play
+    /// channel is dispatched by this selector.
+    Play,
     Failed,
     Closed,
 }
@@ -215,6 +220,19 @@ impl Negotiation {
         let result = Err(Error::UnsupportedTask(
             "host task/semantic-registry barrier is not integrated".into(),
         ));
+        self.poison(result)
+    }
+    /// Test profile ONLY (`test-profile` Cargo feature): the caller (the
+    /// test-profile `Loader`) has already proven every stock task it was sent
+    /// completed. Configuring -> Play; any other state refuses and poisons.
+    #[cfg(feature = "test-profile")]
+    pub(crate) fn finish_test_profile(&mut self) -> Result<()> {
+        let result = if self.state == State::Configuring {
+            self.state = State::Play;
+            Ok(())
+        } else {
+            Err(Error::State("test-profile finish outside configuration"))
+        };
         self.poison(result)
     }
     /// Terminal failure discards active capabilities; the host must disconnect.

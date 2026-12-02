@@ -1,6 +1,6 @@
-//! Early, transport-independent NeoForge query/setup endpoint. No successful
+//! Early, transport-independent NeoForge query/setup endpoint. No production
 //! finish path exists until host task execution and semantic content integration
-//! are implemented. This does not replace the legacy common-only Session API.
+//! are implemented (only the `test-profile` feature compiles a test finish). This does not replace the legacy common-only Session API.
 use crate::{
     check_baseline,
     codec::{self, CommonRegister, CommonVersion, Id, Phase},
@@ -30,6 +30,10 @@ pub struct Loader {
     peer_dinnerbone: BTreeSet<Id>,
     messages: usize,
     bytes: usize,
+    /// Set only by `new_test_profile_stock_configuration`. The field and the
+    /// finish that reads it do not exist without the `test-profile` feature.
+    #[cfg(feature = "test-profile")]
+    test_profile_finish: bool,
 }
 impl Loader {
     pub fn new(
@@ -52,6 +56,8 @@ impl Loader {
             peer_dinnerbone: BTreeSet::new(),
             messages: 0,
             bytes: 0,
+            #[cfg(feature = "test-profile")]
+            test_profile_finish: false,
         })
     }
     /// Explicit host-attested complete inventory of ACTUALLY implemented modded
@@ -132,7 +138,89 @@ impl Loader {
         let mut endpoint = Self::new(minecraft, protocol, loader, registrations)?;
         endpoint.feature_flags = Some(flags);
         endpoint.extensible_enums = Some(enums);
+        endpoint.test_profile_finish = true;
         Ok(endpoint)
+    }
+    /// Test profile ONLY (`test-profile` Cargo feature, off by default; GOAL.md
+    /// step 3). Finishes configuration and enters [`State::Play`] for an
+    /// endpoint built by [`Loader::new_test_profile_stock_configuration`],
+    /// and only once every stock 21.1.248 task that profile can be sent has
+    /// completed in this epoch:
+    ///
+    /// - modded setup selected both inventory pairs (enum data/ack and
+    ///   feature-flag data/ack);
+    /// - `CheckExtensibleEnums` and `CheckFeatureFlags` were answered from the
+    ///   sourced inventories;
+    /// - the common tasks are not half done (`c:version` without `c:register`).
+    ///
+    /// Any other endpoint (production `new`, the step-1 enum-only profile,
+    /// caller inventories) and any unmet condition refuses and fails the
+    /// epoch. Production [`Loader::finish_configuration`] is unchanged and
+    /// still always refuses, on every profile.
+    #[cfg(feature = "test-profile")]
+    pub fn finish_test_profile_configuration(&mut self) -> Result<()> {
+        if self.failed {
+            return Err(Error::State("loader epoch failed"));
+        }
+        self.failed = true;
+        let result = self.test_profile_finish_inner();
+        if result.is_ok() {
+            self.failed = false;
+        } else {
+            self.fail_epoch();
+        }
+        result
+    }
+    #[cfg(feature = "test-profile")]
+    fn test_profile_finish_inner(&mut self) -> Result<()> {
+        if !self.test_profile_finish {
+            return Err(Error::UnsupportedTask(
+                "test-profile finish requires the stock configuration profile".into(),
+            ));
+        }
+        if self.negotiation.state() != State::Configuring {
+            return Err(Error::State("test-profile finish before modded setup"));
+        }
+        let selected = |name: &str| -> Result<bool> {
+            Ok(self
+                .negotiation
+                .accepted()
+                .contains(&(Phase::Configuration, Id::parse(name)?)))
+        };
+        for (data, ack, label) in [
+            (
+                extensible_enums::DATA_CHANNEL,
+                extensible_enums::ACK_CHANNEL,
+                "stock enum task channels",
+            ),
+            (
+                feature_flags::DATA_CHANNEL,
+                feature_flags::ACK_CHANNEL,
+                "stock feature-flag task channels",
+            ),
+        ] {
+            if !selected(data)? || !selected(ack)? {
+                return Err(Error::Missing(label.into()));
+            }
+        }
+        if !self
+            .extensible_enums
+            .as_ref()
+            .is_some_and(|task| task.state() == extensible_enums::State::Checked)
+        {
+            return Err(Error::Missing("CheckExtensibleEnums not completed".into()));
+        }
+        if !self
+            .feature_flags
+            .as_ref()
+            .is_some_and(|task| task.state() == feature_flags::State::Checked)
+        {
+            return Err(Error::Missing("CheckFeatureFlags not completed".into()));
+        }
+        if self.common_version != self.common_registered {
+            return Err(Error::Missing("common register task incomplete".into()));
+        }
+        self.negotiation.finish_test_profile()
     }
     /// Task-local evidence only, never permission to enter play. Terminal
     /// errors/disconnects revoke this observation along with channel grants.
@@ -187,20 +275,28 @@ impl Loader {
         if result.is_ok() {
             self.failed = false;
         } else {
-            self.negotiation.fail();
-            if let Some(task) = &mut self.feature_flags {
-                task.fail();
-            }
-            if let Some(task) = &mut self.extensible_enums {
-                task.fail();
-            }
-            self.offers.clear();
-            self.peer_common.clear();
-            self.peer_dinnerbone.clear();
+            self.fail_epoch();
         }
         result
     }
+    fn fail_epoch(&mut self) {
+        self.negotiation.fail();
+        if let Some(task) = &mut self.feature_flags {
+            task.fail();
+        }
+        if let Some(task) = &mut self.extensible_enums {
+            task.fail();
+        }
+        self.offers.clear();
+        self.peer_common.clear();
+        self.peer_dinnerbone.clear();
+    }
     fn receive_inner(&mut self, channel: &str, bytes: &[u8]) -> Result<Vec<Outbound>> {
+        if self.negotiation.state() == State::Play {
+            // Only the test-profile finish reaches Play. This loader carries
+            // no play channels, so nothing after finish is routed here.
+            return Err(Error::State("configuration already finished"));
+        }
         if bytes.len() > codec::MAX_BODY {
             return Err(Error::Limit("body"));
         }
@@ -421,6 +517,8 @@ impl Loader {
     }
     /// Registry/task barriers and all play-semantic boundaries remain missing.
     /// Neither an empty setup nor successful optional callbacks can bypass this.
+    /// Production refusal on every profile, the test profile included; only the
+    /// separately compiled `finish_test_profile_configuration` can enter play.
     pub fn finish_configuration(&mut self) -> Result<()> {
         self.failed = true;
         self.negotiation.finish_configuration()

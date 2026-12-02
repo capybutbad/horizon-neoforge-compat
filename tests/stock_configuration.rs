@@ -164,6 +164,9 @@ impl ServerEnv {
 enum End {
     /// JoinWorldTask reached and the client's finish attempt was refused.
     JoinWorldFinishRefused,
+    /// JoinWorldTask reached and the test-profile finish entered play
+    /// (GOAL.md step 3). Never produced by the production finish.
+    Play,
     /// The server disconnected (or refused a send) during `task`.
     ServerStopped { task: String, why: String },
     /// The client refused a payload during `task`.
@@ -217,7 +220,19 @@ fn single(out: Vec<horizon_neoforge_compat::session::Outbound>, channel: &str) -
     out.into_iter().next().unwrap().body
 }
 
-fn run(mut loader: Loader, env: ServerEnv) -> Run {
+/// The client's finish at JoinWorldTask: production (always refused) or the
+/// separately compiled test-profile finish.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finish {
+    Production,
+    TestProfile,
+}
+
+fn run(loader: Loader, env: ServerEnv) -> Run {
+    run_with(loader, env, Finish::Production)
+}
+
+fn run_with(mut loader: Loader, env: ServerEnv, finish: Finish) -> Run {
     let mut trace = Vec::new();
     let dinner =
         |names: &[&str]| codec::encode_dinnerbone(&names.iter().map(|n| id(n)).collect()).unwrap();
@@ -403,11 +418,18 @@ fn run(mut loader: Loader, env: ServerEnv) -> Run {
                     }
                 }
             }
-            "minecraft:join_world" => {
-                // Step 3 boundary: the Loader must still refuse to finish.
-                assert!(loader.finish_configuration().is_err());
-                Err(End::JoinWorldFinishRefused)
-            }
+            "minecraft:join_world" => match finish {
+                // Production finish: refused on every profile.
+                Finish::Production => {
+                    assert!(loader.finish_configuration().is_err());
+                    Err(End::JoinWorldFinishRefused)
+                }
+                // GOAL.md step 3: the test-only finish may enter play.
+                Finish::TestProfile => match loader.finish_test_profile_configuration() {
+                    Ok(()) => Err(End::Play),
+                    Err(_) => Err(End::JoinWorldFinishRefused),
+                },
+            },
             other => panic!("unscripted task {other}"),
         };
         if let Err(end) = result {
@@ -693,5 +715,207 @@ fn test_profile_is_baseline_pinned() {
         ("1.21", 767, "21.1.248"),
     ] {
         assert!(Loader::new_test_profile_stock_configuration(mc, proto, neo, vec![]).is_err());
+    }
+}
+
+// ---- GOAL.md step 3: test-only play against the scripted stock server ----
+
+/// Drive modded setup selecting the four inventory channels, as the scripted
+/// stock server does, without running any task yet.
+fn configured_test_profile() -> Loader {
+    let mut l = test_profile();
+    l.receive(QUERY_CHANNEL, &[0]).unwrap();
+    let setup = ModdedSetup {
+        phases: BTreeMap::from([(
+            ConnectionProtocol::Configuration,
+            [
+                extensible_enums::DATA_CHANNEL,
+                extensible_enums::ACK_CHANNEL,
+                feature_flags::DATA_CHANNEL,
+                feature_flags::ACK_CHANNEL,
+            ]
+            .iter()
+            .map(|n| {
+                (
+                    id(n),
+                    NetworkChannel {
+                        id: id(n),
+                        chosen_version: "1".into(),
+                    },
+                )
+            })
+            .collect(),
+        )]),
+    };
+    l.receive(SETUP_CHANNEL, &setup.encode().unwrap()).unwrap();
+    l
+}
+fn answer_enums(l: &mut Loader) {
+    let body = ExtensibleEnumData {
+        entries: stock_inventory(),
+    }
+    .encode()
+    .unwrap();
+    l.receive(extensible_enums::DATA_CHANNEL, &body).unwrap();
+}
+fn answer_flags(l: &mut Loader) {
+    l.receive(feature_flags::DATA_CHANNEL, &[0]).unwrap();
+}
+
+#[test]
+fn test_profile_enters_play_after_every_stock_task_for_both_pong_orders() {
+    for register_before_pong in [true, false] {
+        let run = run_with(
+            test_profile(),
+            ServerEnv::stock(register_before_pong),
+            Finish::TestProfile,
+        );
+        assert_eq!(
+            run.end,
+            End::Play,
+            "register_before_pong={register_before_pong}"
+        );
+        assert_eq!(names(&run).last(), Some(&"minecraft:join_world"));
+        // Every queued stock task ran, in the recorded order, before play.
+        let mut order = TASK_ORDER.iter();
+        for step in &run.trace[1..] {
+            assert!(order.any(|t| t == step), "{step} out of order");
+        }
+        let mut loader = run.loader;
+        assert_eq!(loader.state(), State::Play);
+        assert!(loader.extensible_enums_checked() && loader.feature_flags_checked());
+        // Play is terminal for this configuration loader: no configuration
+        // payload is accepted afterwards, and a second finish is refused.
+        assert!(loader.receive("c:version", &[1, 1]).is_err());
+        assert_eq!(loader.state(), State::Failed);
+        assert!(loader.finish_test_profile_configuration().is_err());
+    }
+}
+
+#[test]
+fn production_finish_is_still_refused_on_a_completed_test_profile_epoch() {
+    // Identical stock run; only the finish differs. Production refuses.
+    for register_before_pong in [true, false] {
+        let run = run(test_profile(), ServerEnv::stock(register_before_pong));
+        assert_eq!(run.end, End::JoinWorldFinishRefused);
+        assert_eq!(run.loader.state(), State::Failed);
+    }
+    // And a production loader never even reaches JoinWorldTask.
+    let production = Loader::new("1.21.1", 767, "21.1.248", vec![]).unwrap();
+    assert!(matches!(
+        run_with(production, ServerEnv::stock(true), Finish::TestProfile).end,
+        End::ServerStopped { .. }
+    ));
+}
+
+#[test]
+fn test_finish_refuses_every_endpoint_but_the_stock_configuration_profile() {
+    // The step-1 enum-only profile reaches JoinWorldTask against a stock
+    // server, but it is not the stock configuration profile.
+    let enum_only =
+        Loader::new_test_profile_stock_enums("1.21.1", 767, "21.1.248", vec![]).unwrap();
+    let r = run_with(enum_only, ServerEnv::stock(true), Finish::TestProfile);
+    assert_eq!(r.end, End::JoinWorldFinishRefused);
+    assert_eq!(r.loader.state(), State::Failed);
+    // Production `new` and caller-attested inventories cannot use it either,
+    // even in a state where the production finish would be the only refusal.
+    let mut production = Loader::new("1.21.1", 767, "21.1.248", vec![]).unwrap();
+    production.receive(QUERY_CHANNEL, &[0]).unwrap();
+    production.receive(SETUP_CHANNEL, &[0]).unwrap();
+    assert!(production.finish_test_profile_configuration().is_err());
+    assert_eq!(production.state(), State::Failed);
+    let mut caller =
+        Loader::new_with_extensible_enums("1.21.1", 767, "21.1.248", vec![], stock_inventory())
+            .unwrap();
+    caller.receive(QUERY_CHANNEL, &[0]).unwrap();
+    assert!(caller.finish_test_profile_configuration().is_err());
+}
+
+#[test]
+fn test_finish_refuses_until_each_stock_task_completed() {
+    // Before the query / setup.
+    let mut l = test_profile();
+    assert!(l.finish_test_profile_configuration().is_err());
+    let mut l = test_profile();
+    l.receive(QUERY_CHANNEL, &[0]).unwrap();
+    assert!(l.finish_test_profile_configuration().is_err());
+    // Setup done, no task answered.
+    let mut l = configured_test_profile();
+    assert!(l.finish_test_profile_configuration().is_err());
+    assert_eq!(l.state(), State::Failed);
+    // Only one of the two inventory tasks answered, either one.
+    let mut l = configured_test_profile();
+    answer_enums(&mut l);
+    assert!(l.finish_test_profile_configuration().is_err());
+    let mut l = configured_test_profile();
+    answer_flags(&mut l);
+    assert!(l.finish_test_profile_configuration().is_err());
+    // c:version without its c:register.
+    let mut l = configured_test_profile();
+    l.receive(
+        "c:version",
+        &CommonVersion { versions: vec![1] }.encode().unwrap(),
+    )
+    .unwrap();
+    answer_enums(&mut l);
+    answer_flags(&mut l);
+    assert!(l.finish_test_profile_configuration().is_err());
+    // Both answered: play. After an earlier failure: never.
+    let mut l = configured_test_profile();
+    answer_enums(&mut l);
+    answer_flags(&mut l);
+    l.finish_test_profile_configuration().unwrap();
+    assert_eq!(l.state(), State::Play);
+    let mut l = configured_test_profile();
+    answer_enums(&mut l);
+    answer_flags(&mut l);
+    assert!(l.finish_configuration().is_err());
+    assert!(l.finish_test_profile_configuration().is_err());
+}
+
+#[test]
+fn test_finish_refuses_a_setup_that_dropped_an_inventory_pair() {
+    // A server that selects no flag channels (non-stock negotiation) leaves
+    // CheckFeatureFlags unproven: no play.
+    let mut l = test_profile();
+    l.receive(QUERY_CHANNEL, &[0]).unwrap();
+    let setup = ModdedSetup {
+        phases: BTreeMap::from([(
+            ConnectionProtocol::Configuration,
+            [
+                extensible_enums::DATA_CHANNEL,
+                extensible_enums::ACK_CHANNEL,
+            ]
+            .iter()
+            .map(|n| {
+                (
+                    id(n),
+                    NetworkChannel {
+                        id: id(n),
+                        chosen_version: "1".into(),
+                    },
+                )
+            })
+            .collect(),
+        )]),
+    };
+    l.receive(SETUP_CHANNEL, &setup.encode().unwrap()).unwrap();
+    answer_enums(&mut l);
+    assert!(l.finish_test_profile_configuration().is_err());
+    assert_eq!(l.state(), State::Failed);
+}
+
+#[test]
+fn non_stock_servers_never_reach_play_on_the_test_finish() {
+    let mut flags = ServerEnv::stock(true);
+    flags.modded_flags.insert(id("examplemod:experimental"));
+    let mut maps = ServerEnv::stock(false);
+    maps.mandatory_data_map = true;
+    let mut enums = ServerEnv::stock(true);
+    enums.extended_enum = true;
+    for env in [flags, maps, enums] {
+        let r = run_with(test_profile(), env, Finish::TestProfile);
+        assert_ne!(r.end, End::Play);
+        assert_ne!(r.loader.state(), State::Play);
     }
 }
