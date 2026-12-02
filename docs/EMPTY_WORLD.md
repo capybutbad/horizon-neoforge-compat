@@ -1,4 +1,4 @@
-# Stock empty world (GOAL.md step 6): what is proven, and the first gap
+# Stock empty world (GOAL.md step 6): what is proven, and the command-tree fix
 
 Scope: exact NeoForge 21.1.248 / Minecraft 1.21.1, **no mods** on the server,
 an empty flat world with no structures, animals, monsters or NPCs, view distance 2,
@@ -79,3 +79,52 @@ This is a content failure, not a connection failure. The fix is a design choice:
   unexercised live.
 - It shows no entity or item content beyond an empty world: no mobs, dropped items or
   blocks placed. It also covers no rendering and no client-side world-state assertions beyond decoding.
+
+## The command-tree fix (test profile only) and its re-run
+
+`crates/horizon-protocol/src/adapter/session/neoforge_commands.rs` (in the patch)
+prunes NeoForge's argument nodes from the raw protocol 767 `Commands` payload
+before the 1.21.1 adapter renumbers it. This is done in wire form, the way
+`CommandTreeCleaner.cleanArgumentTypes` does it for vanilla clients:
+
+- From the root it follows children but drops any argument node of raw type
+  54–57. Whatever is reachable only through such a node goes with it.
+- It follows every redirect as it is.
+- Kept nodes keep their exact bytes. Only child lists, redirects and the root
+  index are renumbered.
+
+It runs only when `Session::configuration_is_ordered()` (set only by the explicit
+early profile's `order_configuration`), on protocol 767, in play, for
+`Commands`. Every other route is byte-for-byte unchanged.
+
+A tree with no NeoForge type is left byte-identical. The tree is refused and goes on as
+before (the old `DecodeError`), with nothing new emitted, if it has:
+
+- an unknown argument type;
+- an index outside the tree;
+- a kept redirect into a NeoForge argument;
+- a root that is a NeoForge argument;
+- a truncated `neoforge:enum` property;
+- trailing bytes.
+
+Tests: `neoforge_command_tree_tests` (8, in check_full, minimum 8).
+
+The re-run (see `docs/validation-empty-world-local.txt`) used the same exact
+server with no mods and a fresh world:
+
+- **No `DecodeError`.**
+- `Commands` decoded with 39 nodes. The root has 12 children: the vanilla
+  level-0 commands plus `neoforge` and `config`. `/config showfile` has no children, as
+  for a vanilla client of the same server.
+- `/list` was sent once as an ordinary `ChatCommand`, and the server answered with a
+  `SystemChat` `commands.list.players` naming Tester.
+- Join, 9 chunks, the 46-slot empty inventory and no unknown ids are as in the first run.
+
+Still not shown:
+
+- operator-level command trees (other NeoForge argument nodes could appear
+  there; the prune handles any 54–57 node, but only the level-0 tree was observed);
+- any command suggestion round trip (`ask_server`);
+- NeoForge's own attributes;
+- entities and items beyond an empty world;
+- production join.

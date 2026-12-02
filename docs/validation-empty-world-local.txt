@@ -44,3 +44,46 @@ mods in server dir: 0
 Fresh full check_full of the edited tree (Rust 1.97.0), 2026-12-02T20:54:50Z:
 PASS: full patched client + actual companion typecheck, engine/TCP/vanilla-Horizon tests, test-profile isolated to the unit-test build, scripted stock peer reaches the actual play route and a scripted mod peer exchanges one plug channel with a test-only mod there, in the unit-test build only. NOT a NeoForge server join or semantic content validation.
 RC=0
+
+# ---------------------------------------------------------------------------
+# Re-run after the test-profile command-tree prune (same exact server, no mods,
+# fresh world, loopback, offline; Capy's existing EULA agreement recorded only in
+# the isolated server dir). Commit: see git log. 2026-12-02 21:09-21:11 UTC.
+# An earlier attempt at 21:04 got the same tree and /list reply but FAILED its own
+# reply assertion (it searched NBT Debug output, where strings print as bytes);
+# the observer now searches the NBT's printable bytes. Nothing else changed.
+
+## client (cargo test ... live_stock_empty_world_stays_through_spawn -- --ignored --exact)
+test net::ordered_owner_tests::test_only_play::tests::live_stock_empty_world_stays_through_spawn ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4702 filtered out; finished in 40.04s
+HORIZON_WORLD result=connected at deadline, closed by client elapsed_ms=40033
+HORIZON_WORLD joined=true login_player=Some(1) first_chunk=Some((0, -1))
+HORIZON_WORLD counts={"ChangeDifficulty": 1, "ChunkBatchFinished": 1, "ChunkBatchStart": 1, "Commands": 1, "ContainerSetContent": 1, "CustomPayload": 2, "EntityEvent": 1, "GameEvent": 1, "InitializeBorder": 1, "LevelChunkWithLight": 9, "Login": 1, "PlayerAbilities": 1, "PlayerInfoUpdate": 3, "PlayerPosition": 1, "RecipeBookAdd": 2, "RecipeBookSettings": 2, "ServerData": 1, "SetChunkCacheCenter": 1, "SetDefaultSpawnPosition": 1, "SetEntityData": 1, "SetExperience": 1, "SetHealth": 1, "SetHeldSlot": 1, "SetTime": 41, "SystemChat": 1, "TickingState": 1, "TickingStep": 1, "UpdateAdvancements": 1, 
+HORIZON_WORLD entities=[]
+HORIZON_WORLD attributes=[(1, [13, 26, 8, 28])]
+HORIZON_WORLD containers=[(0, 46, 0)]
+HORIZON_WORLD unknown_ids={}
+HORIZON_WORLD commands nodes=39 root_children=12 showfile_children=Some([])
+HORIZON_WORLD commands root=["me", "help", "list", "msg", "tell", "w", "random", "teammsg", "tm", "trigger", "neoforge", "config"]
+HORIZON_WORLD command_sent=Some("/list: Ok(())")
+HORIZON_WORLD system_chat=....translate..commands.list.players...with........................clickEvent...action..suggest_command...value../tell Tester ....extra.......Tester...hoverEvent...action..show_entity...contents...id........r%<...-........name..Tester...type..minecraft:player.....insertion..Tester...text....
+
+## server log excerpt (join/leave and ERROR lines only)
+[02Dec2026 21:09:21.023] [main/ERROR] [net.minecraft.server.dedicated.DedicatedServerProperties/]: No key layers in MapLike[{}]
+[02Dec2026 21:10:23.975] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: Tester joined the game
+[02Dec2026 21:11:03.744] [Server thread/INFO] [net.minecraft.server.network.ServerGamePacketListenerImpl/]: Tester lost connection: Disconnected
+[02Dec2026 21:11:03.745] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: Tester left the game
+
+## teardown
+server ready=1 after 6s
+listeners while up:
+tcp 0100007F 25565
+java procs after: 0
+listeners after:
+mods in server dir: 0
+
+Fresh full check_full with the command-tree prune (Rust 1.97.0), 2026-12-02T21:19:38Z:
++ cargo test --locked --offline -p horizon-protocol --no-default-features --lib neoforge_command_tree_tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 615 filtered out; finished in 0.00s
+PASS: full patched client + actual companion typecheck, engine/TCP/vanilla-Horizon tests, test-profile isolated to the unit-test build, scripted stock peer reaches the actual play route and a scripted mod peer exchanges one plug channel with a test-only mod there, in the unit-test build only. NOT a NeoForge server join or semantic content validation.
+RC=0

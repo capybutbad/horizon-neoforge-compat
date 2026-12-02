@@ -112,7 +112,10 @@ mod in it:
 
 The client stays `HORIZON_WORLD_STAY_SECS` seconds (default 40), then closes the
 connection itself and prints its `HORIZON_WORLD` lines. It passes if it joined, was still
-connected at the deadline, and decoded a chunk. Keep `HORIZON_LOOPBACK_TIMEOUT`
+connected at the deadline, and decoded a chunk and the command tree with no
+`DecodeError`. About 10 s in it also sends `/list` once (an ordinary permission-0 command;
+`HORIZON_WORLD_COMMAND` chooses another one, and empty sends none), and with `list` it passes only if
+the server's `commands.list.players` reply names the tester. Keep `HORIZON_LOOPBACK_TIMEOUT`
 (default 120) above the stay. Type `stop` afterwards, and keep only the `HORIZON_WORLD`
 lines and the join/leave lines of the server log. What a run shows and does not
 show is described in `docs/EMPTY_WORLD.md`.

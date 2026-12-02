@@ -242,6 +242,7 @@ def main():
         ('horizon-client-lib', 'early_configuration', 9),
         ('horizon-client-lib', 'ordered_owner_tests', 52),
         ('horizon-protocol', 'neoforge_configuration_framing_tests', 22),
+        ('horizon-protocol', 'neoforge_command_tree_tests', 8),
         ('horizon-client-lib', 'net::tests::', 81),
     ]:
         execute(['test', '--locked', '--offline', '-p', package, '--no-default-features',

@@ -12,6 +12,7 @@ files = ['crates/horizon-client/src/net.rs',
          'crates/horizon-client/src/net/ordered_owner_tests.rs',
          'crates/horizon-client/src/net/queued_writer.rs',
          'crates/horizon-protocol/src/adapter/session.rs',
+         'crates/horizon-protocol/src/adapter/session/neoforge_commands.rs',
          'crates/horizon-protocol/src/connection.rs']
 parts = []
 for name in files:
