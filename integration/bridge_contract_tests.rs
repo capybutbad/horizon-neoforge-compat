@@ -100,6 +100,7 @@ fn peer_announcements_cannot_enable_unimplemented_required_tasks() {
         "neoforge:feature_flags_ack",
         "neoforge:split",
         "neoforge:extensible_enum_data",
+        "neoforge:extensible_enum_ack",
         "neoforge:registry_data_map_sync",
     ] {
         let profile = profile();
@@ -132,6 +133,39 @@ fn peer_setup_cannot_select_a_feature_inventory_the_host_never_attested() {
     let body = ModdedSetup {
         phases: BTreeMap::from([(ConnectionProtocol::Configuration, channels)]),
     }.encode().unwrap();
+    let profile = profile();
+    let mut endpoint = profile.begin().unwrap();
+    endpoint.receive("neoforge:register", &[0]).unwrap();
+    assert!(endpoint.receive("neoforge:network", &body).is_err());
+    assert!(endpoint.receive("neoforge:network", &[0]).is_err());
+    assert!(endpoint.finish().is_err());
+}
+
+#[test]
+fn peer_setup_cannot_select_enum_channels_the_host_never_attested() {
+    use horizon_neoforge_compat::{
+        codec::Id,
+        modded::{ConnectionProtocol, ModdedSetup, NetworkChannel},
+    };
+    use std::collections::BTreeMap;
+    let channels = ["neoforge:extensible_enum_data", "neoforge:extensible_enum_ack"]
+        .into_iter()
+        .map(|name| {
+            let id = Id::parse(name).unwrap();
+            (
+                id.clone(),
+                NetworkChannel {
+                    id,
+                    chosen_version: "1".into(),
+                },
+            )
+        })
+        .collect();
+    let body = ModdedSetup {
+        phases: BTreeMap::from([(ConnectionProtocol::Configuration, channels)]),
+    }
+    .encode()
+    .unwrap();
     let profile = profile();
     let mut endpoint = profile.begin().unwrap();
     endpoint.receive("neoforge:register", &[0]).unwrap();
