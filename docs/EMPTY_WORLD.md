@@ -128,3 +128,40 @@ Still not shown:
 - NeoForge's own attributes;
 - entities and items beyond an empty world;
 - production join.
+
+## Content checked by meaning (one bounded run)
+
+After the join the operator's server console ran these commands. They use vanilla content only, with no helper mod:
+`setblock 3 -60 3 minecraft:gold_block`, `summon minecraft:pig 5.5 -60 5.5 {NoAI:1b}`,
+`give Tester minecraft:crafting_table 3`, `attribute Tester minecraft:player.sneaking_speed base set 0.45`,
+plus NeoForge's `swim_speed 1.25`, `nametag_distance 33` and `creative_flight 1`.
+With `HORIZON_WORLD_EXPECT=content` the observer compares what Horizon delivered
+against known ids:
+
+| What | Raw 1.21.1 (server's `--reports`) | Delivered (pinned) | Checked against |
+|---|---|---|---|
+| Chunk (0,0), section 0, all 256 columns | bedrock 79, dirt 10, dirt 10, grass_block[snowy=false] 9, air | 88, 10, 10, 9, 0×12 | adapter 1.21.1 table (no independent pinned block table here) |
+| Block update at 3 -60 3 | gold_block 2091 | 3830 | adapter table |
+| Inventory slot 36 | crafting_table 300, count 3 | item 405, count 3 | **Horizon's pinned `item::CRAFTING_TABLE` = 405** |
+| AddEntity | pig 77 at 5.5 -60 5.5 | type 101 at [5.5, -60.0, 5.5] | **pinned `entity_type::PIG` = 101** |
+| Player attribute | sneaking_speed 25 = 0.45 | 31 = 0.45 | adapter table |
+
+`give` also briefly spawned a vanilla item entity (pinned 72, which is raw 58 `minecraft:item`) and removed it.
+
+**Attribute collision, observed and fixed (test profile only).** Before the fix,
+NeoForge's raw 31–33 arrived as pinned 31, 32 and 33. Those are the pinned ids of
+`sneaking_speed`, `zombie.spawn_reinforcements` and `step_height`, so swim_speed 1.25 was
+indistinguishable from sneaking speed.
+`crates/horizon-protocol/src/adapter/session/neoforge_attributes.rs` now drops
+attributes the 1.21.1 table does not map from `update_attributes`. It does this on the
+explicit profile only, like NeoForge's own `VanillaConnectionNetworkFilter` does for vanilla
+clients. Other routes are unchanged, and that includes the collision itself (a test pins this).
+On the re-run the three NeoForge updates arrived empty and the vanilla
+attribute stayed correct. Four tests are in `neoforge_attribute_tests` (check_full row).
+
+What this does not show:
+
+- block states and attributes checked by a source independent of the adapter (only items and entities were);
+- block entities, item components, entity metadata meaning, or movement;
+- other dimensions;
+- production join.

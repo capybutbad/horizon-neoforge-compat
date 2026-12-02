@@ -119,3 +119,19 @@ the server's `commands.list.players` reply names the tester. Keep `HORIZON_LOOPB
 (default 120) above the stay. Type `stop` afterwards, and keep only the `HORIZON_WORLD`
 lines and the join/leave lines of the server log. What a run shows and does not
 show is described in `docs/EMPTY_WORLD.md`.
+
+### Step 6 content (optional, same server and scope)
+
+Start the client with `HORIZON_WORLD_EXPECT=content`. Within about 10 s of `Tester joined the game`,
+type these lines into the server console:
+
+    setblock 3 -60 3 minecraft:gold_block
+    summon minecraft:pig 5.5 -60 5.5 {NoAI:1b}
+    give Tester minecraft:crafting_table 3
+    attribute Tester minecraft:player.sneaking_speed base set 0.45
+    attribute Tester neoforge:swim_speed base set 1.25
+    attribute Tester neoforge:nametag_distance base set 33
+    attribute Tester neoforge:creative_flight base set 1
+
+The test then also checks the chunk column, the block, the item, the pig and the
+attributes (see `docs/EMPTY_WORLD.md`). Use a fresh world, because the expected values assume default superflat.
