@@ -2758,7 +2758,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,3495 @@
+@@ -0,0 +1,3593 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -5937,12 +5937,6 @@ new file mode 100644
 +            profile: &Profile,
 +            script: fn(&mut Connection, &mut PeerLog) -> Option<()>,
 +        ) -> (Result<Reason, Reason>, PeerLog, Vec<Event>) {
-+            use horizon_world::native_load_context::DataLoadOrigin;
-+            let root = std::env::temp_dir().join(format!("horizon-test-play-{}", next_serial()));
-+            std::fs::create_dir_all(&root).unwrap();
-+            std::fs::write(root.join("items.json"), "{}").unwrap();
-+            let resources =
-+                crate::test_resources::item_data(&root, DataLoadOrigin::ClientPreload).unwrap();
 +            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
 +            let port = listener.local_addr().unwrap().port();
 +            let server = std::thread::spawn(move || {
@@ -5960,6 +5954,21 @@ new file mode 100644
 +                }
 +                log
 +            });
++            let (result, seen) = client_join(profile, &format!("127.0.0.1:{port}"));
++            let log = server.join().unwrap();
++            (result, log, seen)
++        }
++
++        /// The client half of [`peer_join`]: the actual `run` against `addr`
++        /// (a scripted peer, or the isolated loopback test server of
++        /// tests/loopback), returning its result and the events it published.
++        fn client_join(profile: &Profile, addr: &str) -> (Result<Reason, Reason>, Vec<Event>) {
++            use horizon_world::native_load_context::DataLoadOrigin;
++            let root = std::env::temp_dir().join(format!("horizon-test-play-{}", next_serial()));
++            std::fs::create_dir_all(&root).unwrap();
++            std::fs::write(root.join("items.json"), "{}").unwrap();
++            let resources =
++                crate::test_resources::item_data(&root, DataLoadOrigin::ClientPreload).unwrap();
 +            let payloads =
 +                crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
 +            let (send, events) = event_channel();
@@ -5967,7 +5976,7 @@ new file mode 100644
 +            let configuring = Arc::new(AtomicBool::new(true));
 +            let result = run(
 +                None,
-+                &format!("127.0.0.1:{port}"),
++                addr,
 +                "Tester",
 +                None,
 +                cfg::ClientInformation::new(2),
@@ -5995,13 +6004,12 @@ new file mode 100644
 +            if let Some(w) = writer.lock().unwrap().take() {
 +                w.shutdown();
 +            }
-+            let log = server.join().unwrap();
 +            let mut seen = Vec::new();
 +            while let Ok(receipt) = events.try_recv_owned() {
 +                seen.push(receipt.into_parts().0);
 +            }
 +            std::fs::remove_dir_all(root).unwrap();
-+            (result, log, seen)
++            (result, seen)
 +        }
 +
 +        fn test_play_profile(play: bool) -> Profile {
@@ -6251,6 +6259,96 @@ new file mode 100644
 +            assert!(seen.lock().unwrap().is_empty(), "never delivered");
 +            assert!(log.play_payloads.is_empty());
 +            assert!(!passthrough(&events).contains(&example_mod::ECHO.to_owned()));
++        }
++
++        // ---- GOAL.md step 5: the isolated loopback test server (tests/loopback) ----
++
++        /// Disconnect reason of tests/loopback/echo_mod (EchoMod.OK_REASON).
++        const LOOPBACK_OK: &str = "horizon loopback echo ok";
++
++        /// Scripted twin of tests/loopback/echo_mod: on join it sends (1, "ping")
++        /// on `example_mod:echo`, waits for (2, "pong:ping"), then disconnects
++        /// with [`LOOPBACK_OK`]. Returns `None` so no other disconnect follows.
++        fn loopback_twin_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            peer.send(&play_payload(example_mod::ECHO, example_mod::encode(1, "ping")))
++                .ok()?;
++            loop {
++                let (id, body) = peer.recv().ok()?;
++                let id = V767.serverbound_id_up(State::Play, id)?;
++                if let Ok(play::Serverbound::CustomPayload(p)) = play::Serverbound::decode(id, &body)
++                {
++                    log.play_payloads.push((p.channel, p.data));
++                    break;
++                }
++            }
++            let ok = log.play_payloads
++                == [(example_mod::ECHO.to_owned(), example_mod::encode(2, "pong:ping"))];
++            let reason = if ok { LOOPBACK_OK } else { "horizon loopback echo unexpected" };
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::Disconnect(
++                cfg::Disconnect {
++                    reason: horizon_core::nbt::Tag::String(reason.into()),
++                },
++            )))
++            .ok()?;
++            None
++        }
++        fn loopback_twin(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            stock_server_with(peer, log, ECHO_ON_SERVER, loopback_twin_play)
++        }
++
++        /// What the live loopback run must show, checked first on the twin.
++        fn assert_loopback_echo(
++            result: Result<Reason, Reason>,
++            seen: &example_mod::Seen,
++            route: &TestPlugRoute,
++        ) {
++            let reason = result.unwrap_or_else(|error| panic!("{}", error.text));
++            assert!(reason.text.contains(LOOPBACK_OK), "{}", reason.text);
++            assert_eq!(*seen.lock().unwrap(), vec![example_mod::encode(1, "ping")]);
++            assert!(route.active());
++        }
++
++        #[test]
++        fn scripted_twin_of_the_loopback_echo_mod_ends_with_its_ok_reason() {
++            let (profile, route, seen) = plug_profile();
++            let (result, log, events) = peer_join(&profile, loopback_twin);
++            assert!(joined(&events) && log.finish_acknowledged);
++            assert!(passthrough(&events).is_empty(), "echo never passthrough");
++            assert_loopback_echo(result, &seen, &route);
++        }
++
++        /// The loopback address the operator gave, refused unless it is loopback.
++        fn loopback_addr(value: &str) -> Result<std::net::SocketAddr, String> {
++            let addr: std::net::SocketAddr = value
++                .parse()
++                .map_err(|_| format!("HORIZON_LOOPBACK_ADDR {value:?} is not ip:port"))?;
++            if !addr.ip().is_loopback() {
++                return Err(format!("HORIZON_LOOPBACK_ADDR {addr} is not loopback; refused"));
++            }
++            Ok(addr)
++        }
++
++        #[test]
++        fn the_live_loopback_runner_refuses_any_non_loopback_address() {
++            assert!(loopback_addr("127.0.0.1:25565").is_ok());
++            assert!(loopback_addr("[::1]:25565").is_ok());
++            for bad in ["10.0.0.5:25565", "192.168.1.2:25565", "8.8.8.8:25565", "example.org:25565", ""] {
++                assert!(loopback_addr(bad).is_err(), "{bad}");
++            }
++        }
++
++        /// GOAL.md step 5, operator-run only (tests/loopback/OPERATOR.md): the
++        /// same assertions as the twin, against an isolated NeoForge 21.1.248
++        /// loopback test server running tests/loopback/echo_mod. Never a real
++        /// server; ignored so no ordinary test run ever connects anywhere.
++        #[test]
++        #[ignore = "needs the operator's isolated loopback test server (tests/loopback)"]
++        fn live_loopback_echo_mod_and_example_mod_exchange_one_channel() {
++            let value = std::env::var("HORIZON_LOOPBACK_ADDR").unwrap_or_default();
++            let addr = loopback_addr(&value).unwrap_or_else(|error| panic!("{error}"));
++            let (profile, route, seen) = plug_profile();
++            let (result, _events) = client_join(&profile, &addr.to_string());
++            assert_loopback_echo(result, &seen, &route);
 +        }
 +    }
 +}
