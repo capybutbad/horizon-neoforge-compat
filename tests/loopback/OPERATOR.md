@@ -4,34 +4,97 @@ This is the last part of GOAL.md step 5. It runs only on **your own machine**,
 against an **isolated loopback test server** with an empty flat world. It is
 never your real server, and the mod in `echo_mod/` is never put on a real one.
 
-Viktor prepares and dry-runs everything up to step 3 below. **Only you can
-accept the Minecraft EULA.** Viktor never writes `eula=true`, never starts the
-server, and you cannot authorise Viktor to accept the EULA for you.
+Viktor prepared and dry-ran everything up to the EULA gate (step 5 below).
+**Only you can accept the Minecraft EULA.** Viktor never writes `eula=true`,
+never starts the server, and you cannot authorise Viktor to accept the EULA
+for you.
 
-1. Prepare a fresh dir outside this repo. This downloads NeoForge's installer,
-   checks the pinned SHA-256, installs libraries and builds the echo mod. It
-   does not write eula.txt and does not start anything:
-   `tests/loopback/prepare_server.sh ~/horizon-loopback-srv <jdk21-home>`
-2. Build the client side once:
-   `python3 integration/check_full.py <pristine Horizon checkout> <new scratch dir>`
-   (pin `ae632edf48f6cae3ba52a5c81523ec712488c9cc`; see NEXT_AGENT.md).
-3. Optional offline check: `java -cp ... CodecCheck` already ran in step 1
-   and printed `PASS: example_mod:echo server codec matches the Horizon copy`.
-4. **EULA gate: you, personally.** Read https://aka.ms/MinecraftEULA. If you
+## Tested prerequisites
+
+What Viktor actually ran (other versions are untested):
+
+- Linux x86_64 (Ubuntu-like), about 8 GiB free disk (the tested run used about 5.2 GiB), 4 CPU / 8 GB RAM.
+- Rust 1.97.0 via rustup (`rustup toolchain install 1.97.0 --profile minimal`),
+  target `x86_64-unknown-linux-gnu`.
+- Native build packages: `build-essential pkg-config libasound2-dev libudev-dev`.
+- JDK 21: Eclipse Temurin 21.0.13.1+2. The URL and SHA-256 are in
+  `provenance/loopback-21.1.248.json`. Check it with `sha256sum -c`.
+- `python3` (3.14 tested; it needs `tomllib`, so 3.11 or newer), `git`, `curl`,
+  `sha256sum` and GNU coreutils `timeout`.
+- Network for the one-time downloads: GitHub (Horizon pin), crates.io and
+  maven.neoforged.net. The live run itself uses only 127.0.0.1.
+
+## Get the code
+
+The branch arrives as a git bundle that starts at the public PR 6 head
+`6803cace9973fd4d8048716e6a716ffe554998e9`:
+
+    git clone https://github.com/horizon-rust-mod-rewrites/horizon-neoforge-compat.git
+    cd horizon-neoforge-compat
+    git fetch origin pull/6/head
+    test "$(git rev-parse FETCH_HEAD)" = 6803cace9973fd4d8048716e6a716ffe554998e9
+    git bundle verify /path/to/feat-horizon-mod-channel-api.bundle
+    git fetch /path/to/feat-horizon-mod-channel-api.bundle \
+      feat/horizon-mod-channel-api:feat/horizon-mod-channel-api
+    git checkout feat/horizon-mod-channel-api
+    sha256sum -c SHA256SUMS
+
+The remaining commands run from this checkout.
+
+## Steps
+
+1. Get the exact Horizon pin, the same way as `.github/workflows/horizon-full.yml`:
+
+       git init ~/horizon-pin
+       git -C ~/horizon-pin remote add origin https://github.com/rdbtCVS/horizon.git
+       git -C ~/horizon-pin fetch --depth 1 origin ae632edf48f6cae3ba52a5c81523ec712488c9cc
+       git -C ~/horizon-pin checkout --detach FETCH_HEAD
+
+2. Build and check the client side once (tens of minutes). The scratch dir must not exist yet:
+
+       export RUSTFLAGS='-C debuginfo=0' HORIZON_TELEMETRY_URL=off
+       python3 integration/check_full.py ~/horizon-pin --scratch ~/horizon-lb-scratch \
+         --target x86_64-unknown-linux-gnu --minimum-build-free-gib 6
+
+   It ends with `PASS: full patched client ...`. Use the same `RUSTFLAGS` in step 7,
+   so the test binary is reused rather than rebuilt.
+
+3. Prepare a fresh server dir outside this repo. This downloads NeoForge's
+   installer, checks the pinned SHA-256, installs libraries and builds the
+   echo mod. It does not write eula.txt and does not start anything:
+
+       tests/loopback/prepare_server.sh ~/horizon-loopback-srv <jdk21-home>
+
+   As part of this step, the build prints
+   `PASS: example_mod:echo server codec matches the Horizon copy` and the echo
+   jar's SHA-256 (`d7f4bb8a...a2dc`, as in the provenance file).
+
+4. Optional offline self-check of the deadline wrapper (fake commands only):
+   `tests/loopback/check_bounded.sh` ends with `PASS`.
+
+5. **EULA gate: you, personally.** Read https://aka.ms/MinecraftEULA. If you
    accept it, write the file yourself:
-   `echo eula=true > ~/horizon-loopback-srv/eula.txt`
-5. Start the test server in one terminal:
-   `tests/loopback/run_server.sh ~/horizon-loopback-srv <jdk21-home>`
-   Wait for `Done (` in its output.
-6. In a second terminal, run the client:
-   `tests/loopback/run_client.sh <scratch dir> 127.0.0.1:25565`
+
+       echo eula=true > ~/horizon-loopback-srv/eula.txt
+
+6. Start the test server in one terminal. Wait for `Done (` in its output:
+
+       tests/loopback/run_server.sh ~/horizon-loopback-srv <jdk21-home>
+
+7. In a second terminal, run the client (same `RUSTFLAGS` as step 2):
+
+       tests/loopback/run_client.sh ~/horizon-lb-scratch 127.0.0.1:25565
+
    It passes when the server disconnects it with `horizon loopback echo ok`.
    The server log must show `HORIZON_LOOPBACK_ECHO sent counter=1 text=ping`
    and then `HORIZON_LOOPBACK_ECHO ok counter=2 text=pong:ping`.
-7. Type `stop` in the server terminal. Keep the client test output and
-   `grep HORIZON_LOOPBACK_ECHO ~/horizon-loopback-srv/logs/latest.log`.
-   Commit neither the EULA file, the world nor the logs.
+   The live test runs under a hard deadline, `HORIZON_LOOPBACK_TIMEOUT` seconds
+   (default 120, then KILL 5 s later). If the server never disconnects the
+   client, it prints `FAIL: no result within 120s ...` and exits 124.
 
-If the client never gets disconnected, stop it with Ctrl-C and keep both
-outputs. That is a code issue for the next agent, not a reason to try a real
-server.
+8. Type `stop` in the server terminal. Keep the client output and the result of
+   `grep HORIZON_LOOPBACK_ECHO ~/horizon-loopback-srv/logs/latest.log`.
+   Do not commit the EULA file, the world or the logs.
+
+A deadline failure (exit 124) or any other failure is a code issue for the next
+agent, not a reason to try a real server. Hand back both outputs.

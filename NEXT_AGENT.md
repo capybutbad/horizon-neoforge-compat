@@ -21,6 +21,14 @@ server needs a throwaway server-side copy. It lives only under
   scripted twin of the echo mod, a non-loopback refusal test, and the
   `#[ignore]` live test `live_loopback_echo_mod_and_example_mod_exchange_one_channel`.
   The check_full minimum for ordered_owner is now 52.
+- Preflight follow-up: `run_client.sh` builds the test binary first, then runs
+  the live test under `bounded.sh` (GNU timeout on the process group,
+  `HORIZON_LOOPBACK_TIMEOUT` default 120 s, KILL 5 s later, exit 124 with
+  FAIL). `check_bounded.sh` proves this offline with fake commands. Against
+  a silent local listener (accepts, never replies) the real run_client.sh
+  exited 124 after 22 s with a 20 s limit, and no process was left behind.
+  OPERATOR.md now lists the tested prerequisites, how to apply the bundle on
+  top of PR 6 (6803cac), and the exact check_full command (`--scratch`).
 - Not run: the live test against a NeoForge server. That waits on the owner
   personally accepting the Minecraft EULA in the test server's own dir. Viktor
   never accepts it. **32/100; CANNOT JOIN.** Commit footer:
