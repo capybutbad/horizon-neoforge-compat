@@ -308,7 +308,52 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // The transfer is the last event the game sees on this
                  // connection. A closed bundle's events are still staged on
                  // `batch` until its final packet is handled, so publish them
-@@ -1639,6 +1781,117 @@
+@@ -1573,6 +1715,44 @@
+             // A far tile, straight to the sampler waiting for it.
+             play::Clientbound::CustomPayload(p) if p.channel == crate::lod_net::CHANNEL => {
+                 far.deliver(p.data);
++            }
++            // GOAL.md steps 4-5, unit-test builds only: a payload on a channel a
++            // later Horizon mod registered through the plug goes to that mod's
++            // handler, never to the generic application routing or passthrough
++            // event below. Its replies are serverbound play payloads.
++            #[cfg(test)]
++            play::Clientbound::CustomPayload(p)
++                if explicit
++                    .and_then(|e| e.profile.plug_route())
++                    .is_some_and(|route| route.owns(&p.channel)) =>
++            {
++                let route = explicit
++                    .and_then(|e| e.profile.plug_route())
++                    .expect("guarded plug route");
++                let replies = match route.deliver(&p.channel, &p.data) {
++                    Ok(replies) => replies,
++                    Err(failure) => {
++                        if let Some(events) = batch.take()
++                            && !events.is_empty()
++                        {
++                            publish_bundle(send, events)?;
++                        }
++                        return Err(Reason::plain(format!("play/plug: {}", failure.0)));
++                    }
++                };
++                for reply in replies {
++                    let body = play::Serverbound::CustomPayload(cfg::CustomPayload {
++                        channel: reply.channel,
++                        data: reply.body,
++                    })
++                    .try_encode()
++                    .map_err(|error| Reason::plain(format!("play/plug: {error}")))?;
++                    if let Some(w) = shared_writer.lock().unwrap().as_mut()
++                        && w.send(&body).is_err()
++                    {
++                        w.shutdown();
++                    }
++                }
+             }
+             play::Clientbound::CustomPayload(payload) => {
+                 let endpoint = crate::raw_payloads::Endpoint::client(
+@@ -1639,6 +1819,117 @@
  /// while a world's first view streams in no longer ends the connection (#18380).
  /// Events main already dropped under pressure keep `send`, so keepalives are still
  /// answered behind them.
@@ -426,7 +471,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn deliver(send: &ingress::Producer<Event>, lang: &Language, event: Event) -> Result<(), Reason> {
      send.send_waiting(event)
          .map_err(|refused| refusal(refused, lang))
-@@ -1737,7 +1990,9 @@
+@@ -1737,7 +2028,9 @@
  }
 
  /// The configuration phase: registries, tags and known packs until the
@@ -437,7 +482,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
  fn configure(
      reader: &mut ConnReader,
      writer: &Arc<Mutex<Option<QueuedWriter>>>,
-@@ -1750,18 +2005,148 @@
+@@ -1750,18 +2043,148 @@
      // The connection's first configuration, not a reconfiguration from play.
      initial: bool,
  ) -> Result<Dynamic, Reason> {
@@ -590,7 +635,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              None => Err(Reason::plain("Disconnected")),
          }
      };
-@@ -1793,19 +2178,141 @@
+@@ -1793,19 +2216,141 @@
      };
      // With only engine declarations the client waits for the server's query, so a vanilla
      // server is sent nothing new.
@@ -739,7 +784,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
              cfg::Clientbound::CustomPayload(p) if p.channel == crate::build_mismatch::CHANNEL => {
                  server_build = crate::build_mismatch::decode(&p.data);
              }
-@@ -1945,6 +2452,14 @@
+@@ -1945,6 +2490,14 @@
                  let _ = send.send(Event::ServerLinks(p.links));
              }
              cfg::Clientbound::Transfer(p) => {
@@ -754,7 +799,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  let _ = send.send(Event::Transfer {
                      host: p.host,
                      port: p.port,
-@@ -1953,6 +2468,19 @@
+@@ -1953,6 +2506,19 @@
              }
              cfg::Clientbound::Disconnect(d) => return Err(Reason::tag(&d.reason, lang)),
              cfg::Clientbound::FinishConfiguration(_) => {
@@ -774,7 +819,7 @@ diff --git a/crates/horizon-client/src/net.rs b/crates/horizon-client/src/net.rs
                  // A Horizon server that never sent on horizon:payloads predates the
                  // negotiation: play on with nothing negotiated, as on a vanilla server.
                  // Only on the first configuration: a server that goes silent when it
-@@ -1994,7 +2522,23 @@
+@@ -1994,7 +2560,23 @@
                          Ok(())
                      })
                      .map_err(Reason::plain)?;
@@ -802,7 +847,7 @@ diff --git a/crates/horizon-client/src/net/early_configuration.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/early_configuration.rs
-@@ -0,0 +1,636 @@
+@@ -0,0 +1,678 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine-owned, explicitly selected configuration endpoint. No global registration,
 +//! Horizon negotiation, play delivery, or implicit permission from channel lists.
@@ -870,8 +915,32 @@ new file mode 100644
 +    }
 +    /// Must check negotiation, required handlers, tasks, and atomically applied maps.
 +    fn finish(&mut self) -> Result<()>;
++    /// Unit-test builds ONLY (GOAL.md steps 4-5): the engine accepted this
++    /// epoch's successful [`Bridge::finish`] and continues into play. Called
++    /// at most once, only on a test-only-play profile; a latched finish never
++    /// calls it, so nothing a bridge activates here outlives a refusal.
++    #[cfg(test)]
++    fn play_committed(&mut self) {}
 +    /// Discard all epoch state, including staged maps/work. Called on EVERY exit.
 +    fn reset(&mut self);
++}
++
++/// GOAL.md steps 4-5, unit-test builds ONLY: the play route for channels a
++/// later Horizon mod registered through the compatibility crate's plug
++/// (`horizon_neoforge_compat::plug`). The engine asks [`PlugRoute::owns`]
++/// before its own play payload routing; only an owned channel reaches
++/// [`PlugRoute::deliver`], and an owned channel never reaches Horizon's
++/// generic application routing or the passthrough `Event::Packet`. Absent in
++/// every shipped build, like the play continuation it depends on.
++#[cfg(test)]
++pub trait PlugRoute: Send + Sync {
++    /// Whether `channel` is one of the active plug epoch's registrations,
++    /// negotiated or not. False when no plug epoch is active.
++    fn owns(&self, channel: &str) -> bool;
++    /// One clientbound play body on an owned channel, delivered to the mod's
++    /// registered handler. Ok: serverbound bodies to send now, in order. Err
++    /// (not negotiated, refused body, handler failure): the connection ends.
++    fn deliver(&self, channel: &str, body: &[u8]) -> Result<Vec<Reply>>;
 +}
 +
 +/// Server-relative direction of a negotiated `neoforge:split` channel grant.
@@ -1080,6 +1149,9 @@ new file mode 100644
 +    /// keeps the modded-play safety latch below.
 +    #[cfg(test)]
 +    test_play: bool,
++    /// GOAL.md steps 4-5, unit-test builds ONLY: the plug's play route.
++    #[cfg(test)]
++    plug_route: Option<Arc<dyn PlugRoute>>,
 +}
 +/// Cumulative decoded ingress + encoded egress, including ordinary traffic.
 +/// Pending retained allocations remain independently bounded by the real writer
@@ -1167,6 +1239,8 @@ new file mode 100644
 +            split: None,
 +            #[cfg(test)]
 +            test_play: false,
++            #[cfg(test)]
++            plug_route: None,
 +        })
 +    }
 +    /// Tighten the local connection-wide policy. Like the epoch policy these are
@@ -1243,6 +1317,18 @@ new file mode 100644
 +    pub(crate) fn with_test_only_play(mut self) -> Self {
 +        self.test_play = true;
 +        self
++    }
++    /// Unit-test builds ONLY (GOAL.md steps 4-5): route play payloads on the
++    /// plug's channels to `route`. Meaningful only with
++    /// [`Profile::with_test_only_play`]; it grants no channel by itself.
++    #[cfg(test)]
++    pub(crate) fn with_plug_route(mut self, route: Arc<dyn PlugRoute>) -> Self {
++        self.plug_route = Some(route);
++        self
++    }
++    #[cfg(test)]
++    pub(crate) fn plug_route(&self) -> Option<&Arc<dyn PlugRoute>> {
++        self.plug_route.as_ref()
 +    }
 +    pub(crate) fn split_handler(&self) -> Option<Arc<dyn SplitHandler>> {
 +        self.split.clone()
@@ -1419,6 +1505,7 @@ new file mode 100644
 +        // received on it, and Drop still resets the bridge.
 +        #[cfg(test)]
 +        if self.profile.test_play {
++            self.bridge.play_committed();
 +            return Ok(());
 +        }
 +        // Deliberate safety latch: this patch has no bidirectional modded content
@@ -2671,7 +2758,7 @@ diff --git a/crates/horizon-client/src/net/ordered_owner_tests.rs b/crates/horiz
 new file mode 100644
 --- /dev/null
 +++ b/crates/horizon-client/src/net/ordered_owner_tests.rs
-@@ -0,0 +1,3319 @@
+@@ -0,0 +1,3495 @@
 +// SPDX-License-Identifier: LGPL-3.0-or-later
 +//! Engine tests for the ordered connection owner. These drive the actual
 +//! `configure_with_profile` entry point and the real `Connection`/`QueuedWriter`
@@ -5699,7 +5786,11 @@ new file mode 100644
 +    #[cfg(not(compat_isolated))]
 +    mod tests {
 +        use super::super::*;
-+        use crate::neoforge_compat_bridge::{CompatFactory, TestPlayFactory, stock_script};
++        use crate::neoforge_compat_bridge::{
++            CompatFactory, TestPlayFactory, TestPlugFactory, TestPlugRoute, example_mod,
++            stock_script,
++        };
++        use horizon_neoforge_compat::modded::{ConnectionProtocol, Flow};
 +        use horizon_protocol::State;
 +
 +        const V767: horizon_protocol::adapter::ServerVersion =
@@ -5715,6 +5806,8 @@ new file mode 100644
 +            configuration: Vec<String>,
 +            finish_acknowledged: bool,
 +            play_keepalive_answered: bool,
++            /// Serverbound play custom payloads: (channel, body).
++            play_payloads: Vec<(String, Vec<u8>)>,
 +            after: usize,
 +        }
 +
@@ -5759,6 +5852,35 @@ new file mode 100644
 +
 +        /// The scripted stock server. Stops at the first missing client answer.
 +        fn stock_server(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            stock_server_with(peer, log, &[], keepalive_play)
++        }
++
++        /// Step-3 play: the actual play loop must answer a keepalive.
++        fn keepalive_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
++                cfg::KeepAlive { id: PLAY_KEEPALIVE },
++            )))
++            .ok()?;
++            loop {
++                let (id, body) = peer.recv().ok()?;
++                let id = V767.serverbound_id_up(State::Play, id)?;
++                if let Ok(play::Serverbound::KeepAlive(k)) = play::Serverbound::decode(id, &body) {
++                    assert_eq!(k.id, PLAY_KEEPALIVE);
++                    break;
++                }
++            }
++            log.play_keepalive_answered = true;
++            Some(())
++        }
++
++        /// The stock server, also running mods that register `extra` (the
++        /// server copy of `example_mod`, GOAL.md step 5), then `play`.
++        fn stock_server_with(
++            peer: &mut Connection,
++            log: &mut PeerLog,
++            extra: &[(ConnectionProtocol, &str, Option<Flow>)],
++            play: fn(&mut Connection, &mut PeerLog) -> Option<()>,
++        ) -> Option<()> {
 +            peer.send(&wire_login_finished()).ok()?;
 +            let (ack, _) = peer.recv().ok()?;
 +            assert_eq!(ack, 3, "767 login_acknowledged");
@@ -5772,7 +5894,8 @@ new file mode 100644
 +            .ok()?;
 +            let query = reply_on(peer, log, stock_script::QUERY)?;
 +            log.stage = "neoforge:negotiation";
-+            let (setup, listening) = stock_script::setup_for(&query).expect("stock negotiation");
++            let (setup, listening) =
++                stock_script::setup_with(&query, extra).expect("stock negotiation");
 +            peer.send(&payload(stock_script::SETUP, setup)).ok()?;
 +            reply_on(peer, log, "minecraft:register")?;
 +            peer.send(&payload("minecraft:register", listening)).ok()?;
@@ -5794,20 +5917,7 @@ new file mode 100644
 +                }
 +            }
 +            log.finish_acknowledged = true;
-+            // Play: the actual play loop must answer a keepalive.
-+            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
-+                cfg::KeepAlive { id: PLAY_KEEPALIVE },
-+            )))
-+            .ok()?;
-+            loop {
-+                let (id, body) = peer.recv().ok()?;
-+                let id = V767.serverbound_id_up(State::Play, id)?;
-+                if let Ok(play::Serverbound::KeepAlive(k)) = play::Serverbound::decode(id, &body) {
-+                    assert_eq!(k.id, PLAY_KEEPALIVE);
-+                    break;
-+                }
-+            }
-+            log.play_keepalive_answered = true;
++            play(peer, log)?;
 +            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::Disconnect(
 +                cfg::Disconnect {
 +                    reason: horizon_core::nbt::Tag::String("scripted stock peer done".into()),
@@ -5819,6 +5929,14 @@ new file mode 100644
 +
 +        /// [`explicit_tcp_join`] with the scripted stock server and the events kept.
 +        fn stock_join(profile: &Profile) -> (Result<Reason, Reason>, PeerLog, Vec<Event>) {
++            peer_join(profile, |peer, log| stock_server(peer, log))
++        }
++
++        /// [`stock_join`] with any scripted server.
++        fn peer_join(
++            profile: &Profile,
++            script: fn(&mut Connection, &mut PeerLog) -> Option<()>,
++        ) -> (Result<Reason, Reason>, PeerLog, Vec<Event>) {
 +            use horizon_world::native_load_context::DataLoadOrigin;
 +            let root = std::env::temp_dir().join(format!("horizon-test-play-{}", next_serial()));
 +            std::fs::create_dir_all(&root).unwrap();
@@ -5836,7 +5954,7 @@ new file mode 100644
 +                peer.recv().unwrap(); // Intention
 +                peer.recv().unwrap(); // Hello
 +                let mut log = PeerLog::default();
-+                let _ = stock_server(&mut peer, &mut log);
++                let _ = script(&mut peer, &mut log);
 +                while peer.recv().is_ok() {
 +                    log.after += 1;
 +                }
@@ -5988,6 +6106,151 @@ new file mode 100644
 +            assert!(result.is_err());
 +            assert!(!log.finish_acknowledged && !log.play_keepalive_answered);
 +            assert!(!joined(&events));
++        }
++
++        // ---- GOAL.md steps 4-5: the plug, proven on the actual play route ----
++
++        const ECHO_ON_SERVER: &[(ConnectionProtocol, &str, Option<Flow>)] =
++            &[(ConnectionProtocol::Play, example_mod::ECHO, None)];
++        const OTHER: &str = "other_mod:note";
++
++        fn play_payload(channel: &str, data: Vec<u8>) -> Vec<u8> {
++            wire_play_as_v1_21_1(&play::Clientbound::CustomPayload(cfg::CustomPayload {
++                channel: channel.into(),
++                data,
++            }))
++        }
++
++        /// Play for the server copy of `example_mod`: a payload for a mod the
++        /// client does not have, then `example_mod:echo`; wait for the echo
++        /// reply, then a keepalive so every earlier client packet is in.
++        fn echo_play(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            peer.send(&play_payload(OTHER, b"not for example_mod".to_vec()))
++                .ok()?;
++            peer.send(&play_payload(example_mod::ECHO, example_mod::encode(1, "ping")))
++                .ok()?;
++            peer.send(&wire_play_as_v1_21_1(&play::Clientbound::KeepAlive(
++                cfg::KeepAlive { id: PLAY_KEEPALIVE },
++            )))
++            .ok()?;
++            loop {
++                let (id, body) = peer.recv().ok()?;
++                let id = V767.serverbound_id_up(State::Play, id)?;
++                match play::Serverbound::decode(id, &body) {
++                    Ok(play::Serverbound::CustomPayload(p)) => {
++                        log.play_payloads.push((p.channel, p.data))
++                    }
++                    Ok(play::Serverbound::KeepAlive(k)) => {
++                        assert_eq!(k.id, PLAY_KEEPALIVE);
++                        break;
++                    }
++                    _ => {}
++                }
++            }
++            log.play_keepalive_answered = true;
++            Some(())
++        }
++        fn mod_server(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            stock_server_with(peer, log, ECHO_ON_SERVER, echo_play)
++        }
++        /// A stock server WITHOUT the mod that still sends on its channel.
++        fn modless_server(peer: &mut Connection, log: &mut PeerLog) -> Option<()> {
++            stock_server_with(peer, log, &[], echo_play)
++        }
++
++        fn plug_profile() -> (Profile, Arc<TestPlugRoute>, example_mod::Seen) {
++            let route = Arc::new(TestPlugRoute::default());
++            let seen = example_mod::Seen::default();
++            let mod_seen = seen.clone();
++            let profile = Profile::neoforge(
++                "1.21.1",
++                767,
++                "21.1.248",
++                [7; 32],
++                vec![],
++                Arc::new(TestPlugFactory {
++                    pack_sha256: [7; 32],
++                    plug: Box::new(move || example_mod::plug(&mod_seen)),
++                    route: route.clone(),
++                }),
++            )
++            .unwrap()
++            .with_test_only_play()
++            .with_plug_route(route.clone());
++            (profile, route, seen)
++        }
++
++        /// Custom payloads the game received as the ordinary passthrough event.
++        fn passthrough(events: &[Event]) -> Vec<String> {
++            let mut channels = Vec::new();
++            for event in events {
++                let packets: Vec<&Event> = match event {
++                    Event::Bundle(inner) => inner.iter().collect(),
++                    other => vec![other],
++                };
++                for packet in packets {
++                    if let Event::Packet(p) = packet
++                        && let play::Clientbound::CustomPayload(p) = p.as_ref()
++                    {
++                        channels.push(p.channel.clone());
++                    }
++                }
++            }
++            channels
++        }
++
++        #[test]
++        fn scripted_mod_peer_and_example_mod_exchange_one_channel_on_the_play_route() {
++            let (profile, route, seen) = plug_profile();
++            let (result, log, events) = peer_join(&profile, mod_server);
++            let reason = result.unwrap_or_else(|error| panic!("{}", error.text));
++            assert!(reason.text.contains("scripted stock peer done"), "{}", reason.text);
++            assert!(joined(&events) && log.play_keepalive_answered);
++            // The client offered the mod's play channel in its query.
++            assert!(
++                log.configuration
++                    .iter()
++                    .any(|entry| entry == &format!("payload:{}", stock_script::QUERY))
++            );
++            // Server copy -> example_mod: delivered to the registered handler...
++            assert_eq!(*seen.lock().unwrap(), vec![example_mod::encode(1, "ping")]);
++            // ...whose reply reached the server as a play custom payload.
++            assert_eq!(
++                log.play_payloads,
++                vec![(
++                    example_mod::ECHO.to_owned(),
++                    example_mod::encode(2, "pong:ping")
++                )]
++            );
++            // The registered channel never became a passthrough event; the
++            // other mod's payload did, and never reached example_mod.
++            assert_eq!(passthrough(&events), vec![OTHER.to_owned()]);
++            assert!(route.active());
++        }
++
++        #[test]
++        fn without_the_plug_the_same_payload_is_only_passthrough_framing() {
++            // Same peer, step-3 profile with no plug: the echo payload is framed
++            // and handed to the game like any other payload; nothing answers it.
++            let (result, log, events) = peer_join(&test_play_profile(true), mod_server);
++            assert!(result.is_ok() && log.play_keepalive_answered);
++            assert!(log.play_payloads.is_empty(), "no handler, no reply");
++            assert_eq!(
++                passthrough(&events),
++                vec![OTHER.to_owned(), example_mod::ECHO.to_owned()]
++            );
++        }
++
++        #[test]
++        fn a_server_without_the_mod_sending_on_its_channel_ends_the_connection() {
++            let (profile, _, seen) = plug_profile();
++            let (result, log, events) = peer_join(&profile, modless_server);
++            let error = result.err().expect("unnegotiated plug channel refused");
++            assert!(error.text.contains("play/plug: plug_payload_refused"), "{}", error.text);
++            assert!(log.finish_acknowledged && joined(&events));
++            assert!(seen.lock().unwrap().is_empty(), "never delivered");
++            assert!(log.play_payloads.is_empty());
++            assert!(!passthrough(&events).contains(&example_mod::ECHO.to_owned()));
 +        }
 +    }
 +}

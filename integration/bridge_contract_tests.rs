@@ -334,6 +334,18 @@ fn test_play_profile(play: bool) -> Profile {
 /// Drive one epoch through the stock opening, negotiation and the first
 /// `tasks` stock tasks, asserting each reply channel.
 fn stock_epoch(endpoint: &mut Endpoint<'_>, count: usize) {
+    stock_epoch_with(endpoint, count, &[]);
+}
+/// [`stock_epoch`] against a stock server that also registers `extra`.
+fn stock_epoch_with(
+    endpoint: &mut Endpoint<'_>,
+    count: usize,
+    extra: &[(
+        horizon_neoforge_compat::modded::ConnectionProtocol,
+        &str,
+        Option<horizon_neoforge_compat::modded::Flow>,
+    )],
+) {
     use super::stock_script::*;
     let mut query = None;
     for (channel, body) in opening() {
@@ -346,7 +358,7 @@ fn stock_epoch(endpoint: &mut Endpoint<'_>, count: usize) {
             assert!(replies.is_empty(), "{channel}");
         }
     }
-    let (setup, listening) = setup_for(&query.unwrap()).unwrap();
+    let (setup, listening) = setup_with(&query.unwrap(), extra).unwrap();
     let replies = endpoint.receive(SETUP, &setup).unwrap();
     assert_eq!(replies.len(), 1);
     assert_eq!(replies[0].channel, "minecraft:register");
@@ -458,6 +470,106 @@ fn test_play_factory_checks_inventory_and_starts_fresh_epochs() {
     first.reset();
     assert!(first.finish().is_err());
     assert!(first.receive("neoforge:network", &[0]).is_err());
+}
+
+/// GOAL.md steps 4-5: a test-play profile on the companion's plug factory for
+/// the throwaway `example_mod`, with its route and the mod's observations.
+fn plug_profile(
+    play: bool,
+) -> (
+    Profile,
+    Arc<super::TestPlugRoute>,
+    super::example_mod::Seen,
+) {
+    let route = Arc::new(super::TestPlugRoute::default());
+    let seen = super::example_mod::Seen::default();
+    let mod_seen = seen.clone();
+    let profile = Profile::neoforge(
+        "1.21.1",
+        767,
+        "21.1.248",
+        [7; 32],
+        vec![],
+        Arc::new(super::TestPlugFactory {
+            pack_sha256: [7; 32],
+            plug: Box::new(move || super::example_mod::plug(&mod_seen)),
+            route: route.clone(),
+        }),
+    )
+    .unwrap();
+    let profile = if play {
+        profile.with_test_only_play()
+    } else {
+        profile
+    };
+    (profile.with_plug_route(route.clone()), route, seen)
+}
+const ECHO_ON_SERVER: &[(
+    horizon_neoforge_compat::modded::ConnectionProtocol,
+    &str,
+    Option<horizon_neoforge_compat::modded::Flow>,
+)] = &[(
+    horizon_neoforge_compat::modded::ConnectionProtocol::Play,
+    super::example_mod::ECHO,
+    None,
+)];
+
+#[test]
+fn plug_activates_only_after_the_test_finish_and_delivers_its_channel() {
+    use super::example_mod::{ECHO, encode};
+    let (profile, route, seen) = plug_profile(true);
+    let mut endpoint = profile.begin().unwrap();
+    stock_epoch_with(&mut endpoint, 4, ECHO_ON_SERVER);
+    // Negotiated, but nothing is active (or owned) before the finish.
+    assert!(!route.active() && !route.owns(ECHO));
+    assert_eq!(endpoint.finish(), Ok(()));
+    drop(endpoint); // Endpoint drop resets the bridge; the activation stays.
+    assert!(route.active() && route.owns(ECHO));
+    assert!(!route.owns("other_mod:echo") && !route.owns("minecraft:brand"));
+    let replies = route.deliver(ECHO, &encode(1, "ping")).unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].channel, ECHO);
+    assert_eq!(replies[0].body, encode(2, "pong:ping"));
+    assert_eq!(*seen.lock().unwrap(), vec![encode(1, "ping")]);
+    // A fresh epoch (reconfiguration) revokes the previous grants at once.
+    let _next = profile.begin().unwrap();
+    assert!(!route.active() && !route.owns(ECHO));
+}
+
+#[test]
+fn plug_channel_the_server_did_not_select_is_refused_not_delivered() {
+    use super::example_mod::{ECHO, encode};
+    let (profile, route, seen) = plug_profile(true);
+    let mut endpoint = profile.begin().unwrap();
+    stock_epoch(&mut endpoint, 4); // stock server: no example_mod
+    assert_eq!(endpoint.finish(), Ok(()));
+    assert!(route.owns(ECHO), "registered, so never passed through");
+    assert_eq!(
+        route.deliver(ECHO, &encode(1, "ping")).err(),
+        Some(Failure("plug_payload_refused"))
+    );
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn plug_never_activates_without_the_engine_opt_in_or_every_stock_task() {
+    let (profile, route, _) = plug_profile(false);
+    let mut endpoint = profile.begin().unwrap();
+    stock_epoch_with(&mut endpoint, 4, ECHO_ON_SERVER);
+    assert_eq!(
+        endpoint.finish(),
+        Err(Failure("modded_play_boundary_not_implemented"))
+    );
+    drop(endpoint);
+    assert!(!route.active());
+    for done in 0..4 {
+        let (profile, route, _) = plug_profile(true);
+        let mut endpoint = profile.begin().unwrap();
+        stock_epoch_with(&mut endpoint, done, ECHO_ON_SERVER);
+        assert!(endpoint.finish().is_err());
+        drop(endpoint);
+        assert!(!route.active(), "after {done} tasks");
+    }
 }
 
 // Full-engine-only tests use actual Horizon dependencies. The standalone checker

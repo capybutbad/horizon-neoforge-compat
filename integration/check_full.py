@@ -238,9 +238,9 @@ def main():
 
     check_feature_isolation(tree('normal'), tree('normal,dev'))
     for package, test_filter, minimum_passed in [
-        ('horizon-client-lib', 'neoforge_compat_bridge::tests::', 25),
+        ('horizon-client-lib', 'neoforge_compat_bridge::tests::', 28),
         ('horizon-client-lib', 'early_configuration', 9),
-        ('horizon-client-lib', 'ordered_owner_tests', 47),
+        ('horizon-client-lib', 'ordered_owner_tests', 50),
         ('horizon-protocol', 'neoforge_configuration_framing_tests', 22),
         ('horizon-client-lib', 'net::tests::', 81),
     ]:
@@ -249,7 +249,7 @@ def main():
     verify(source)
     print('PASS: full patched client + actual companion typecheck, engine/TCP/vanilla-Horizon tests, '
           'test-profile isolated to the unit-test build, scripted stock peer reaches the actual play '
-          'route in the unit-test build only. NOT a NeoForge server join or semantic content validation.')
+          'route and a scripted mod peer exchanges one plug channel with a test-only mod there, in the unit-test build only. NOT a NeoForge server join or semantic content validation.')
 
 
 if __name__ == '__main__':
