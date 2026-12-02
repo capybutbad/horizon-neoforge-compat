@@ -122,7 +122,7 @@ Evidence checkpoint SHAs identify where the referenced record/source was reviewe
 
 ## Immediate next implementation gate
 
-Implement `owner` first. See [ordered connection acceptance plan](docs/ordered-connection-owner.md). A new timer, phase snapshot or split opt-in alone is not that owner. Then prove split authority, admission/deadlines and awaited production dispatch/write completion. Keep both finish refusals throughout this work.
+Read [GOAL.md](GOAL.md) first. It replaces "implement `owner` next" and the older instruction not to enter play in tests. The product is a Horizon client connection to NeoForge 21.1.248 plus a stable plug for later Horizon mods. Do not start another no-point owner increment. Production finish refusals stay until that file's exit checklist is proven. Tests may enter play. **Current runtime: CANNOT JOIN.**
 
 ## Updating this tracker
 
@@ -133,6 +133,8 @@ Implement `owner` first. See [ordered connection acceptance plan](docs/ordered-c
 5. Before reporting 100%, review ALL acceptance criteria and final exact-source runtime/live evidence. This file never grants Loader authority or toggles a finish gate.
 
 ## Change ledger
+
+- 2026-12-02, rubric v1: product goal recorded in GOAL.md (Horizon client connection to NeoForge 21.1.248, plus a stable plug for later mods). No row, weight, or point change. Production finish refusals stay. Runtime still CANNOT JOIN.
 
 - 2026-11-29, rubric v1: `diagnostics` moves to complete on its own exact-source hosted run 46210216727 (`c45155f7f0cb0614be111191926bb6904ee9b5f3`, artifact digest verified against GitHub): a bounded, non-rendering Component decoder for the already-bounded setup-failure NBT plus an explicit phase/channel diagnostic context, with 10 regressions passing in debug AND release. **30% → 32% complete.** No scope, weight or prerequisite change and no finish gate removed; runtime still CANNOT JOIN. Do not substitute run46201054442 or older evidence.
 

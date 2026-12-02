@@ -1,3 +1,19 @@
+# Product goal — read GOAL.md first (documentation only; no points)
+
+GOAL.md is the product goal and the work order. It supersedes the "Goal and
+user decisions" section and the "Next implementation milestone" below where
+they conflict, including "do not enter play" and "the next work is defensive
+owner coverage."
+
+Build a Horizon client connection to NeoForge 21.1.248 and a stable plug for
+later Horizon mods. Those mods talk to the NeoForge mods already on the
+server. This repository does not rewrite them and does not add a server mod.
+Tests may enter play. Production finish refusals stay until GOAL.md's exit
+checklist is proven. **32/100; CANNOT JOIN.** Commit footer:
+`AI-Assisted-By: Viktor`.
+
+--- Prior checkpoint follows ---
+
 # Owner increment — idle deadline is absolute on the actual route (hosted validation PASSED; no points)
 
 Continues code de99bd3ae2b5d81fe8e8e33920bb763d8ad7da82 (hosted run

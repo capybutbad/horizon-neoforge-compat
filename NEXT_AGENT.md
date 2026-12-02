@@ -1,3 +1,20 @@
+# Product goal — Horizon client connection and mod plug (documentation only; no points)
+
+Read GOAL.md before this file. It replaces the standing order to keep doing
+no-point owner work and to never enter play, including in tests.
+
+The product is a Horizon client that connects to Minecraft 1.21.1 / NeoForge
+21.1.248, plus a stable plug later Horizon mods use to talk to the NeoForge
+mods already on the server. No helper mod on that server. No Create, Ponder,
+or Sable rewrite here. Tests may complete configuration and enter play.
+The client a person would run keeps both production finish refusals until
+GOAL.md's exit checklist is proven. Next code step is the test-profile enum
+inventory from the pinned sources, not another empty opt-in and not another
+owner regression. **32/100; CANNOT JOIN.** No merge, force push, or test
+against the user's server.
+
+--- Prior checkpoint follows ---
+
 # Configuration task audit (documentation only; no points)
 
 docs/configuration-task-audit.md audits the exact NeoForge 21.1.248 configuration
